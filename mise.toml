@@ -1,0 +1,10 @@
+# Rust (version and components) is pinned in rust-toolchain.toml, which mise reads.
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tools]
+"cargo:cargo-nextest" = "0.9.154"
+
+[tasks.hooks]
+description = "Use the repo's .hooks folder for git hooks"
+run = "git config core.hooksPath .hooks"

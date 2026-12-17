@@ -1,0 +1,23 @@
+# Build output. Cargo.lock is committed: the workspace ships a binary.
+/target
+
+# Local mise overrides.
+mise.local.toml
+.mise.local.toml
+mise.*.local.toml
+.mise.*.local.toml
+
+# Local secrets and environment.
+.env
+.env.*
+
+# Editors.
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS cruft.
+.DS_Store
+Thumbs.db

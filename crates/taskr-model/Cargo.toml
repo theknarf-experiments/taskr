@@ -1,0 +1,16 @@
+[package]
+name = "taskr-model"
+description = "taskr's data model: Automerge-backed project, task and board documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+automerge.workspace = true
+autosurgeon.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

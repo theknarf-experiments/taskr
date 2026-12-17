@@ -1,0 +1,5 @@
+# The Rust toolchain, for rustup and for mise (mise.toml reads this file instead of pinning Rust
+# itself), so plain `cargo` outside mise gets the same toolchain.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

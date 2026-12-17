@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Keep in step with rust-toolchain.toml.
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+# Pinned exactly: the Subduction 0.21 sync stack depends on automerge =0.12.0.
+automerge = "=0.12.0"
+# 0.14 is the autosurgeon line built on automerge 0.12.
+autosurgeon = "0.14.0"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+thiserror = "2.0.21"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
