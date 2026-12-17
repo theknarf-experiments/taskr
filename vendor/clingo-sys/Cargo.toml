@@ -1,0 +1,38 @@
+# Vendored clingo-sys 0.7.2 (crates.io) rebuilt to bundle clingo 5.8.2; see VENDORED.md.
+# The version stays 0.7.2 so `clingo` 0.8.0 (`clingo-sys = "=0.7.2"`) resolves to this copy
+# through `[patch.crates-io]` in the workspace Cargo.toml.
+[package]
+name = "clingo-sys"
+version = "0.7.2"
+authors = ["sthiele <sthiele78@gmail.com>"]
+edition = "2018"
+description = "Raw FFI bindings to the C API of the clingo library (bundling clingo 5.8.2)"
+categories = ["external-ffi-bindings"]
+build = "build.rs"
+links = "clingo"
+license = "MIT"
+repository = "https://github.com/potassco/clingo-sys"
+readme = "README.md"
+publish = false
+
+[features]
+# Kept so `clingo`'s `static-linking` feature still resolves. This copy always builds and links
+# the bundled clingo statically.
+static-linking = []
+
+[lib]
+name = "clingo_sys"
+path = "lib.rs"
+
+[dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+cmake = "0.1"
+
+# Upstream code; the workspace lints do not apply.
+[lints.rust]
+warnings = "allow"
+[lints.clippy]
+all = "allow"

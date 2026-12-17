@@ -43,6 +43,13 @@ pub enum Error {
     #[error("invalid tag `{0}`: tags cannot contain whitespace or commas")]
     InvalidTag(String),
 
+    /// An estimate must be at least one half-day and at most [`MAX_ESTIMATE`](crate::MAX_ESTIMATE).
+    #[error("invalid estimate {0}: use 1 to {max} half-days", max = crate::MAX_ESTIMATE)]
+    InvalidEstimate(u32),
+    /// Planning settings out of range (capacity, workdays, horizon).
+    #[error("invalid planning settings: {0}")]
+    InvalidPlanning(String),
+
     /// A task cannot depend on itself.
     #[error("a task cannot depend on itself")]
     SelfDependency,

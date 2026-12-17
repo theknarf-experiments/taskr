@@ -1,0 +1,32 @@
+# Vendored clingo 0.8.0 (crates.io) with Cricket's patches; see VENDORED.md.
+# Used through `[patch.crates-io]` in the workspace Cargo.toml.
+[package]
+name = "clingo"
+version = "0.8.0"
+authors = ["sthiele <sthiele78@gmail.com>"]
+edition = "2021"
+description = "Rust idiomatic bindings to the clingo library"
+categories = ["api-bindings"]
+license = "MIT"
+repository = "https://github.com/potassco/clingo-rs"
+readme = "README.md"
+publish = false
+
+[lib]
+name = "clingo"
+path = "src/lib.rs"
+
+[features]
+static-linking = ["clingo-sys/static-linking"]
+
+[dependencies]
+vec1 = "1.8.0"
+clingo-sys = "=0.7.2"
+thiserror = "1.0"
+bitflags = "2"
+
+# Upstream code; the workspace lints do not apply.
+[lints.rust]
+warnings = "allow"
+[lints.clippy]
+all = "allow"

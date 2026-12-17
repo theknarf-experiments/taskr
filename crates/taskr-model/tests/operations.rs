@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use taskr_model::{
-    DocUrl, Error, ExternalState, HistoryEntry, Link, LinkKind, Position, Project, Status,
-    StatusCategory, Task, Timestamp, check_dependency,
+    DocUrl, Error, ExternalState, HistoryEntry, Link, LinkKind, MAX_ESTIMATE, Planning, Position,
+    Project, Status, StatusCategory, Task, Timestamp, Weekday, check_dependency,
 };
 
 fn url(n: u8) -> DocUrl {
@@ -437,4 +437,71 @@ fn external_link_states() {
         task.mark_external_detached("jira"),
         Err(Error::UnknownExternal(_))
     ));
+}
+
+// --- Planning --------------------------------------------------------------------------------
+
+#[test]
+fn estimates_are_validated_and_recorded() {
+    let mut t = task();
+    let at = Timestamp(5);
+    assert!(t.set_estimate(Some(4), "ann", at).unwrap());
+    assert!(!t.set_estimate(Some(4), "ann", at).unwrap());
+    assert!(matches!(
+        t.set_estimate(Some(0), "ann", at),
+        Err(Error::InvalidEstimate(0))
+    ));
+    assert!(t.set_estimate(Some(MAX_ESTIMATE + 1), "ann", at).is_err());
+    assert_eq!(t.estimate, Some(4));
+    assert!(t.set_estimate(None, "bob", at).unwrap());
+    let fields: Vec<_> = t
+        .history
+        .iter()
+        .map(|h| (h.field.as_str(), h.from.as_deref(), h.to.as_deref()))
+        .collect();
+    assert_eq!(
+        fields,
+        [("estimate", None, Some("4")), ("estimate", Some("4"), None)]
+    );
+}
+
+#[test]
+fn pins_are_recorded() {
+    let mut t = task();
+    assert!(t.set_pinned_start(Some(Timestamp(1000)), "ann", Timestamp(1)));
+    assert!(!t.set_pinned_start(Some(Timestamp(1000)), "ann", Timestamp(2)));
+    assert!(t.set_pinned_start(None, "ann", Timestamp(3)));
+    assert_eq!(t.pinned_start, None);
+    let last = t.history.last().unwrap();
+    assert_eq!(last.field, "pinned_start");
+    assert_eq!(last.from.as_deref(), Some("1000"));
+    assert_eq!(last.to, None);
+}
+
+#[test]
+fn planning_settings_are_validated() {
+    let mut p = Project::new("taskr", "TSK");
+    assert_eq!(p.planning(), Planning::default());
+    assert_eq!(p.planning().capacity, 1);
+    let bad = |f: fn(&mut Planning)| {
+        let mut planning = Planning::default();
+        f(&mut planning);
+        planning
+    };
+    let mut p2 = p.clone();
+    assert!(p2.set_planning(bad(|s| s.capacity = 0)).is_err());
+    assert!(p2.set_planning(bad(|s| s.horizon_days = 0)).is_err());
+    assert!(p2.set_planning(bad(|s| s.workdays.clear())).is_err());
+    assert_eq!(p2, p, "refused settings change nothing");
+
+    let settings = Planning {
+        capacity: 3,
+        workdays: vec![Weekday::Fri, Weekday::Mon, Weekday::Mon],
+        horizon_days: 10,
+    };
+    assert!(p.set_planning(settings.clone()).unwrap());
+    assert!(!p.set_planning(settings).unwrap());
+    assert_eq!(p.planning().workdays, [Weekday::Mon, Weekday::Fri]);
+    assert_eq!("Tuesday".parse::<Weekday>().unwrap(), Weekday::Tue);
+    assert!("someday".parse::<Weekday>().is_err());
 }

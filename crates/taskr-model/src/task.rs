@@ -8,7 +8,7 @@ use crate::{CollabText, DocUrl, Error, Project, SCHEMA_VERSION, Timestamp};
 ///
 /// The methods are pure edits to the struct, with validation; to apply them to a document, run
 /// them inside [`Document::edit`](crate::Document::edit). Changes to `status`, `title`,
-/// `assignee`, `priority` and `deadline` are recorded in [`Task::history`] with who made them and when; the
+/// `assignee`, `priority`, `deadline`, `estimate` and `pinned_start` are recorded in [`Task::history`] with who made them and when; the
 /// caller passes the time in, so the model has no hidden clock.
 #[derive(Debug, Clone, PartialEq, Reconcile, Hydrate)]
 pub struct Task {
@@ -42,7 +42,20 @@ pub struct Task {
     /// Free-form key/value data for agents and scripts. Never synced to externals.
     #[autosurgeon(missing = "Default::default")]
     pub meta: BTreeMap<String, String>,
+    /// How long the task takes, in half working days (`3` = a day and a half), for planning
+    /// (design §15). Unset: the planner leaves the task unscheduled. Change it with
+    /// [`Task::set_estimate`].
+    #[autosurgeon(missing = "Default::default")]
+    pub estimate: Option<u32>,
+    /// A fixed start the plan must respect (clingo-dragging's `locked`). The planner uses its
+    /// local date; it moves no other way.
+    #[autosurgeon(missing = "Default::default")]
+    pub pinned_start: Option<Timestamp>,
 }
+
+/// The largest estimate [`Task::set_estimate`] accepts, in half-days: two working years. More is
+/// almost certainly a typo, and it would blow up the planner's grounding.
+pub const MAX_ESTIMATE: u32 = 1000;
 
 impl Task {
     /// A task with an empty description and no optional fields set.
@@ -69,6 +82,8 @@ impl Task {
             created_at,
             deadline: None,
             meta: BTreeMap::new(),
+            estimate: None,
+            pinned_start: None,
         }
     }
 
@@ -172,6 +187,50 @@ impl Task {
             "deadline",
             from.map(|d| d.as_millis().to_string()),
             deadline.map(|d| d.as_millis().to_string()),
+            by,
+            at,
+        );
+        true
+    }
+
+    /// Set or clear the estimate, in half working days (`1..=`[`MAX_ESTIMATE`]). Returns whether
+    /// anything changed. The history records it in half-days.
+    pub fn set_estimate(
+        &mut self,
+        estimate: Option<u32>,
+        by: &str,
+        at: Timestamp,
+    ) -> Result<bool, Error> {
+        if let Some(e) = estimate
+            && !(1..=MAX_ESTIMATE).contains(&e)
+        {
+            return Err(Error::InvalidEstimate(e));
+        }
+        if self.estimate == estimate {
+            return Ok(false);
+        }
+        let from = std::mem::replace(&mut self.estimate, estimate);
+        self.record(
+            "estimate",
+            from.map(|e| e.to_string()),
+            estimate.map(|e| e.to_string()),
+            by,
+            at,
+        );
+        Ok(true)
+    }
+
+    /// Pin the task's start to `start`, or with `None` unpin it. Returns whether anything
+    /// changed. The history records it in milliseconds since the Unix epoch.
+    pub fn set_pinned_start(&mut self, start: Option<Timestamp>, by: &str, at: Timestamp) -> bool {
+        if self.pinned_start == start {
+            return false;
+        }
+        let from = std::mem::replace(&mut self.pinned_start, start);
+        self.record(
+            "pinned_start",
+            from.map(|d| d.as_millis().to_string()),
+            start.map(|d| d.as_millis().to_string()),
             by,
             at,
         );

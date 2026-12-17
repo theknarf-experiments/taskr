@@ -1,6 +1,7 @@
 //! One module per command group; each command returns a [`Report`].
 
 mod board;
+mod plan;
 mod project;
 mod task;
 mod workflow;
@@ -26,6 +27,7 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
         Command::Link(args) => task::link(ctx, args),
         Command::Workflow(cmd) => workflow::run(ctx, cmd),
         Command::Board(cmd) => board::run(ctx, cmd),
+        Command::Plan(args) => plan::plan(ctx, args),
     }
 }
 

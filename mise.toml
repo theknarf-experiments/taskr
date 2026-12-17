@@ -4,6 +4,15 @@ idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
 "cargo:cargo-nextest" = "0.9.154"
+# Build clingo (vendor/clingo-sys) for `taskr plan`, i.e. taskr-cli's `plan` feature (on by
+# default). `cargo build -p taskr-cli --no-default-features` needs neither.
+cmake = "3.31.7"
+ninja = "1.12.1"
+
+[env]
+# CMake builds (clingo-sys's build.rs via the `cmake` crate) use the pinned ninja, not the host's
+# make.
+CMAKE_GENERATOR = "Ninja"
 
 [tasks.hooks]
 description = "Use the repo's .hooks folder for git hooks"

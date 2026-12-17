@@ -6,8 +6,8 @@ use automerge::transaction::Transactable;
 use automerge::{AutoCommit, ROOT, ReadDoc, ScalarValue, Value};
 use taskr_model::{
     Board, BoardEntry, Claim, CollabText, Component, DocUrl, Document, External, ExternalLink,
-    ExternalState, HistoryEntry, Lane, Link, LinkKind, Project, Source, StatusCategory, Task,
-    TaskEntry, Timestamp,
+    ExternalState, HistoryEntry, Lane, Link, LinkKind, Planning, Project, Source, StatusCategory,
+    Task, TaskEntry, Timestamp, Weekday,
 };
 
 const PROJECT_URL: DocUrl = DocUrl::from_bytes([1; 16]);
@@ -275,6 +275,50 @@ fn a_task_written_without_meta_or_deadline_loads() {
     assert_eq!(loaded.deadline, None);
     assert!(loaded.external["gh"].base.is_empty());
     assert_eq!(loaded, task);
+}
+
+#[test]
+fn a_task_written_without_planning_fields_loads() {
+    let task = Task::new(PROJECT_URL, "Old", "todo", Timestamp(0));
+    let mut doc = task.new_doc().unwrap();
+    // A document from before `estimate` and `pinned_start` existed.
+    doc.delete(ROOT, "estimate").unwrap();
+    doc.delete(ROOT, "pinned_start").unwrap();
+    let loaded = Task::load(&doc).unwrap();
+    assert_eq!(loaded.estimate, None);
+    assert_eq!(loaded.pinned_start, None);
+    assert_eq!(loaded, task);
+}
+
+#[test]
+fn planning_fields_round_trip() {
+    let mut task = Task::new(PROJECT_URL, "Plan me", "todo", Timestamp(0));
+    task.estimate = Some(3);
+    task.pinned_start = Some(Timestamp(1_800_000_000_000));
+    assert_eq!(round_trip(&task), task);
+
+    let mut project = Project::new("taskr", "TSK");
+    project
+        .set_planning(Planning {
+            capacity: 2,
+            workdays: vec![Weekday::Sun, Weekday::Mon],
+            horizon_days: 14,
+        })
+        .unwrap();
+    let back = round_trip(&project);
+    assert_eq!(back, project);
+    assert_eq!(back.planning().workdays, vec![Weekday::Mon, Weekday::Sun]);
+}
+
+#[test]
+fn a_project_written_without_planning_loads_with_defaults() {
+    let project = Project::new("Old", "OLD");
+    let mut doc = project.new_doc().unwrap();
+    doc.delete(ROOT, "planning").unwrap();
+    let loaded = Project::load(&doc).unwrap();
+    assert_eq!(loaded.planning, None);
+    assert_eq!(loaded.planning(), Planning::default());
+    assert_eq!(loaded, project);
 }
 
 #[test]

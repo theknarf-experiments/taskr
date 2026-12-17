@@ -293,6 +293,10 @@ pub struct TaskDetail {
     pub meta: std::collections::BTreeMap<String, String>,
     pub claim: Option<ClaimView>,
     pub history: Vec<HistoryView>,
+    /// In half working days.
+    pub estimate: Option<u32>,
+    /// RFC 3339, UTC.
+    pub pinned_start: Option<String>,
 }
 
 impl TaskDetail {
@@ -358,6 +362,8 @@ impl TaskDetail {
                     to: h.to.clone(),
                 })
                 .collect(),
+            estimate: task.estimate,
+            pinned_start: task.pinned_start.map(dates::rfc3339),
         }
     }
 
@@ -396,6 +402,18 @@ impl TaskDetail {
             &mut out,
             "due",
             task.deadline.map(dates::human).unwrap_or_default(),
+        );
+        field(
+            &mut out,
+            "estimate",
+            task.estimate
+                .map(|e| dates::half_days(i64::from(e)))
+                .unwrap_or_default(),
+        );
+        field(
+            &mut out,
+            "pinned",
+            task.pinned_start.map(dates::human).unwrap_or_default(),
         );
         field(&mut out, "tags", self.tags.join(", "));
         field(

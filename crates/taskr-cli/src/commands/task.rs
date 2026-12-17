@@ -8,7 +8,7 @@ use taskr_model::{
 
 use crate::cli::{AddArgs, DepCommand, DoneArgs, EditArgs, LinkArgs};
 use crate::context::{Ctx, ProjectCtx};
-use crate::dates::parse_due;
+use crate::dates::{parse_due, parse_estimate};
 use crate::error::{CliError, Result};
 use crate::output::{Report, Style, TaskDetail, paint};
 
@@ -52,6 +52,7 @@ pub fn add(ctx: &Ctx, args: AddArgs) -> Result<Report> {
         .map(|d| ctx.resolve(&pc, d))
         .collect::<Result<Vec<_>>>()?;
     let deadline = args.due.as_deref().map(parse_due).transpose()?;
+    let estimate = args.estimate.as_deref().map(parse_estimate).transpose()?;
     let title = args.title.trim();
     if title.is_empty() {
         return Err(taskr_model::Error::Empty("title").into());
@@ -72,6 +73,12 @@ pub fn add(ctx: &Ctx, args: AddArgs) -> Result<Report> {
     }
     task.priority = args.priority;
     task.deadline = deadline;
+    if let Some(e) = estimate {
+        if e > taskr_model::MAX_ESTIMATE {
+            return Err(taskr_model::Error::InvalidEstimate(e).into());
+        }
+        task.estimate = Some(e);
+    }
 
     ctx.repo.create_with(url, task.new_doc()?)?;
     ctx.repo.edit::<Project, _>(pc.url, |p| {
@@ -109,6 +116,16 @@ pub fn edit(ctx: &Ctx, args: EditArgs) -> Result<Report> {
     };
     let priority = match (args.priority, args.no_priority) {
         (Some(p), _) => Some(Some(p)),
+        (None, true) => Some(None),
+        (None, false) => None,
+    };
+    let estimate = match (&args.estimate, args.no_estimate) {
+        (Some(e), _) => Some(Some(parse_estimate(e)?)),
+        (None, true) => Some(None),
+        (None, false) => None,
+    };
+    let pin = match (&args.pin, args.unpin) {
+        (Some(p), _) => Some(Some(parse_due(p)?)),
         (None, true) => Some(None),
         (None, false) => None,
     };
@@ -156,6 +173,12 @@ pub fn edit(ctx: &Ctx, args: EditArgs) -> Result<Report> {
         }
         if let Some(deadline) = deadline {
             changed |= t.set_deadline(deadline, by, now);
+        }
+        if let Some(estimate) = estimate {
+            changed |= t.set_estimate(estimate, by, now)?;
+        }
+        if let Some(pin) = pin {
+            changed |= t.set_pinned_start(pin, by, now);
         }
         for (key, value) in &meta {
             if t.meta.get(key.trim()).map(String::as_str) != Some(*value) {

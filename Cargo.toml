@@ -42,6 +42,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 tracing = "0.1"
 taskr-model = { path = "crates/taskr-model" }
 taskr-sync = { path = "crates/taskr-sync" }
+taskr-plan = { path = "crates/taskr-plan", default-features = false }
+
+# Planning (taskr-plan, design §15). clingo is C++ built with CMake + Ninja (pinned in mise.toml),
+# so it sits behind taskr-plan's `clingo` feature, which taskr-cli's default `plan` feature turns on.
+clingo = { version = "0.8.0", features = ["static-linking"] }
 
 # The CLI (taskr-cli).
 assert_cmd = "2.2.2"
@@ -63,3 +68,9 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+
+[patch.crates-io]
+# clingo 0.8.0 (cricket's patched copy) over clingo-sys rebuilt to bundle clingo 5.8.2; see
+# vendor/*/VENDORED.md.
+clingo = { path = "vendor/clingo" }
+clingo-sys = { path = "vendor/clingo-sys" }

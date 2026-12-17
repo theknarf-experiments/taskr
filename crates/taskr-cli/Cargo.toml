@@ -11,6 +11,13 @@ publish.workspace = true
 name = "taskr"
 path = "src/main.rs"
 
+[features]
+default = ["plan"]
+# `taskr plan`: links clingo (C++, built with the CMake and Ninja pinned in mise.toml). Without it
+# (`--no-default-features`) everything else, estimates and pins included, builds with only Rust,
+# and `taskr plan` reports that planning isn't available.
+plan = ["dep:taskr-plan", "taskr-plan/clingo"]
+
 [dependencies]
 clap.workspace = true
 dirs.workspace = true
@@ -18,6 +25,7 @@ jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 taskr-model.workspace = true
+taskr-plan = { workspace = true, optional = true }
 taskr-sync.workspace = true
 toml.workspace = true
 

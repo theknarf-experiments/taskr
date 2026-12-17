@@ -78,6 +78,8 @@ impl From<taskr_model::Error> for CliError {
             M::EmptyWorkflow => "empty_workflow",
             M::Empty(_) | M::ClaimInPast => "invalid_input",
             M::InvalidTag(_) => "invalid_tag",
+            M::InvalidEstimate(_) => "invalid_estimate",
+            M::InvalidPlanning(_) => "invalid_planning",
             M::SelfDependency => "self_dependency",
             M::Cycle { .. } => "dependency_cycle",
             M::ClaimedBy { .. } => "claimed",

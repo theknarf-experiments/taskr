@@ -15,6 +15,7 @@ pub fn run(ctx: &Ctx, command: ProjectCommand) -> Result<Report> {
         ProjectCommand::New { name, key } => new(ctx, &name, key.as_deref()),
         ProjectCommand::List => list(ctx),
         ProjectCommand::Show => show(ctx),
+        ProjectCommand::Planning(args) => super::plan::planning(ctx, args),
     }
 }
 

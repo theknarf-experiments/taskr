@@ -29,6 +29,7 @@
 mod board;
 pub mod document;
 mod error;
+mod planning;
 mod project;
 pub mod short_id;
 mod task;
@@ -39,11 +40,13 @@ mod url;
 pub use board::{Board, Component, Lane, Source};
 pub use document::Document;
 pub use error::Error;
+pub use planning::{MAX_CAPACITY, MAX_HORIZON_DAYS, Planning, Weekday};
 pub use project::{
     BoardEntry, External, Position, Project, Status, StatusCategory, TaskEntry, validate_status_id,
 };
 pub use task::{
-    Claim, ExternalLink, ExternalState, HistoryEntry, Link, LinkKind, Task, check_dependency,
+    Claim, ExternalLink, ExternalState, HistoryEntry, Link, LinkKind, MAX_ESTIMATE, Task,
+    check_dependency,
 };
 pub use text::CollabText;
 pub use timestamp::Timestamp;

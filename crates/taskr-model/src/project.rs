@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use autosurgeon::{Hydrate, Reconcile};
 
-use crate::{DocUrl, Error, SCHEMA_VERSION, Timestamp};
+use crate::{DocUrl, Error, Planning, SCHEMA_VERSION, Timestamp};
 
 /// A project: its identity, its workflow, and which tasks, boards and external trackers belong
 /// to it.
@@ -23,6 +23,10 @@ pub struct Project {
     /// External trackers (issue trackers etc.) the project syncs with, keyed by an id local to
     /// the project.
     pub externals: BTreeMap<String, External>,
+    /// Planning settings (design §15); unset means [`Planning::default`]. Read them with
+    /// [`Project::planning`], change them with [`Project::set_planning`].
+    #[autosurgeon(missing = "Default::default")]
+    pub planning: Option<Planning>,
 }
 
 /// Where to put a status in the workflow.
@@ -47,7 +51,25 @@ impl Project {
             tasks: BTreeMap::new(),
             boards: BTreeMap::new(),
             externals: BTreeMap::new(),
+            planning: None,
         }
+    }
+
+    // --- Planning -------------------------------------------------------------------------
+
+    /// The planning settings in effect: the stored ones, or the defaults.
+    pub fn planning(&self) -> Planning {
+        self.planning.clone().unwrap_or_default()
+    }
+
+    /// Store `planning` (validated, workdays sorted). Returns whether anything changed.
+    pub fn set_planning(&mut self, planning: Planning) -> Result<bool, Error> {
+        let planning = planning.normalized()?;
+        if self.planning.as_ref() == Some(&planning) {
+            return Ok(false);
+        }
+        self.planning = Some(planning);
+        Ok(true)
     }
 
     /// `todo` (Todo), `doing` (Active), `done` (Done).

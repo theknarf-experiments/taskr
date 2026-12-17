@@ -129,7 +129,7 @@ dependencies = [
  "serde",
  "sha2 0.11.3",
  "smol_str",
- "thiserror",
+ "thiserror 2.0.21",
  "tinyvec",
  "tracing",
  "unicode-segmentation",
@@ -144,7 +144,7 @@ dependencies = [
  "automerge",
  "autosurgeon-derive",
  "similar",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -156,7 +156,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -171,7 +171,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0df3f02c7ce18790c3c2f547305fa61c8c9a73425d681bae7f978ccbf5abbc4"
 dependencies = [
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -310,6 +310,34 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "clingo"
+version = "0.8.0"
+dependencies = [
+ "bitflags",
+ "clingo-sys",
+ "thiserror 1.0.69",
+ "vec1",
+]
+
+[[package]]
+name = "clingo-sys"
+version = "0.7.2"
+dependencies = [
+ "cc",
+ "cmake",
+ "libc",
+]
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "colorchoice"
@@ -754,7 +782,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "81df830f11babb0eee9a082e09135ef0a7d8791f3fe9b279bb9485bf7eaf23e0"
 dependencies = [
  "leb128",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1081,7 +1109,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "60dc65c0ff1a7ae1294b0c67b9f14baf70b644404010370171787bfac1038fc0"
 dependencies = [
  "libredox",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1164,7 +1192,7 @@ dependencies = [
  "num-bigint",
  "serde",
  "siphasher",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1180,7 +1208,7 @@ dependencies = [
  "sedimentree_core",
  "subduction_core",
  "subduction_crypto",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -1364,7 +1392,7 @@ dependencies = [
  "siphasher",
  "spin",
  "subduction_crypto",
- "thiserror",
+ "thiserror 2.0.21",
  "tracing",
 ]
 
@@ -1380,7 +1408,7 @@ dependencies = [
  "getrandom 0.2.17",
  "sedimentree_core",
  "serde",
- "thiserror",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1423,6 +1451,7 @@ dependencies = [
  "serde",
  "serde_json",
  "taskr-model",
+ "taskr-plan",
  "taskr-sync",
  "tempfile",
  "toml",
@@ -1436,7 +1465,17 @@ dependencies = [
  "autosurgeon",
  "getrandom 0.4.4",
  "sha2 0.11.3",
- "thiserror",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "taskr-plan"
+version = "0.1.0"
+dependencies = [
+ "clingo",
+ "jiff",
+ "taskr-model",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1457,7 +1496,7 @@ dependencies = [
  "subduction_crypto",
  "taskr-model",
  "tempfile",
- "thiserror",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
 ]
@@ -1483,11 +1522,31 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "thiserror"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6aaf5339b578ea85b50e080feb250a3e8ae8cfcdff9a461c9ec2904bc923f52"
+dependencies = [
+ "thiserror-impl 1.0.69",
+]
+
+[[package]]
+name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
 dependencies = [
- "thiserror-impl",
+ "thiserror-impl 2.0.21",
+]
+
+[[package]]
+name = "thiserror-impl"
+version = "1.0.69"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fee6c4efc90059e10f81e6d42c60a18f76588c3d74cb83a0b242a2b6c7504c1"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1623,6 +1682,12 @@ name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06abde3611657adf66d383f00b093d7faecc7fa57071cce2578660c9f1010821"
+
+[[package]]
+name = "vec1"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eab68b56840f69efb0fefbe3ab6661499217ffdc58e2eef7c3f6f69835386322"
 
 [[package]]
 name = "version_check"

@@ -26,6 +26,46 @@ pub fn parse_due(input: &str) -> Result<Timestamp> {
     Ok(Timestamp(ts.as_millisecond()))
 }
 
+/// An estimate in working days, in half-day steps (`2`, `1.5`, `0.5d`), as half-days.
+pub fn parse_estimate(input: &str) -> Result<u32> {
+    let text = input.trim();
+    let number = text.strip_suffix('d').unwrap_or(text).trim();
+    let invalid = || {
+        CliError::user(
+            "invalid_estimate",
+            format!("invalid estimate `{text}`: use working days in half-day steps, e.g. 2 or 1.5"),
+        )
+    };
+    let (whole, half) = match number.split_once('.') {
+        Some((whole, "5")) => (whole, 1),
+        Some((whole, "0")) | Some((whole, "")) => (whole, 0),
+        Some(_) => return Err(invalid()),
+        None => (number, 0),
+    };
+    let whole: u32 = if whole.is_empty() && half == 1 {
+        0
+    } else {
+        whole.parse().map_err(|_| invalid())?
+    };
+    let half_days = whole
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(half))
+        .ok_or_else(invalid)?;
+    if half_days == 0 {
+        return Err(invalid());
+    }
+    Ok(half_days)
+}
+
+/// Half-days as working days for people: `2d`, `1.5d`.
+pub fn half_days(n: i64) -> String {
+    if n % 2 == 0 {
+        format!("{}d", n / 2)
+    } else {
+        format!("{}.5d", n / 2)
+    }
+}
+
 fn to_jiff(ts: Timestamp) -> Option<jiff::Timestamp> {
     jiff::Timestamp::from_millisecond(ts.as_millis()).ok()
 }
@@ -62,6 +102,24 @@ mod tests {
     fn plain_dates_are_local_midnight() {
         let ts = parse_due("2027-01-15").unwrap();
         assert_eq!(human(ts), "2027-01-15");
+    }
+
+    #[test]
+    fn estimates_are_days_in_half_day_steps() {
+        assert_eq!(parse_estimate("2").unwrap(), 4);
+        assert_eq!(parse_estimate("1.5").unwrap(), 3);
+        assert_eq!(parse_estimate("0.5d").unwrap(), 1);
+        assert_eq!(parse_estimate(".5").unwrap(), 1);
+        assert_eq!(parse_estimate("3.0").unwrap(), 6);
+        for bad in ["0", "1.25", "-1", "two", "", "d"] {
+            assert_eq!(
+                parse_estimate(bad).unwrap_err().kind,
+                "invalid_estimate",
+                "{bad}"
+            );
+        }
+        assert_eq!(half_days(3), "1.5d");
+        assert_eq!(half_days(4), "2d");
     }
 
     #[test]

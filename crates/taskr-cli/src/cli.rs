@@ -70,6 +70,8 @@ pub enum Command {
     /// Create, list and show boards.
     #[command(subcommand)]
     Board(BoardCommand),
+    /// Propose when to work on each open task with an estimate, and show deadlines at risk.
+    Plan(PlanArgs),
 }
 
 #[derive(Debug, Subcommand)]
@@ -86,6 +88,40 @@ pub enum ProjectCommand {
     List,
     /// Show the current project.
     Show,
+    /// Show or change the project's planning settings (for `taskr plan`).
+    Planning(PlanningArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PlanningArgs {
+    /// How many tasks can be worked on at the same time.
+    #[arg(long, value_name = "N")]
+    pub capacity: Option<u32>,
+    /// How many calendar days ahead to plan.
+    #[arg(long, value_name = "DAYS")]
+    pub horizon: Option<u32>,
+    /// Working days, comma-separated: `mon,tue,wed,thu,fri`.
+    #[arg(long, value_name = "DAYS", value_delimiter = ',')]
+    pub workdays: Option<Vec<String>>,
+    /// Go back to the defaults (1 task at a time, Monday to Friday, 60 days).
+    #[arg(long, conflicts_with_all = ["capacity", "horizon", "workdays"])]
+    pub reset: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct PlanArgs {
+    /// Plan this many calendar days ahead (default: the project's horizon).
+    #[arg(long, value_name = "N")]
+    pub days: Option<u32>,
+    /// Plan as of this date, YYYY-MM-DD (default: today).
+    #[arg(long, value_name = "DATE")]
+    pub today: Option<String>,
+    /// A previous `taskr plan --json` output: tasks move as little as possible from it.
+    #[arg(long, value_name = "FILE")]
+    pub previous: Option<std::path::PathBuf>,
+    /// Give up searching for a better plan after this many seconds.
+    #[arg(long, value_name = "SECS", default_value_t = 5.0)]
+    pub time_limit: f64,
 }
 
 #[derive(Debug, Args)]
@@ -110,6 +146,9 @@ pub struct AddArgs {
     /// Due date: YYYY-MM-DD (local midnight) or RFC 3339.
     #[arg(long, value_name = "DATE")]
     pub due: Option<String>,
+    /// Estimate in working days, in half-day steps: `2`, `1.5`, `0.5d`.
+    #[arg(long, value_name = "DAYS")]
+    pub estimate: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -154,6 +193,18 @@ pub struct EditArgs {
     /// Remove a meta value (repeatable).
     #[arg(long = "unset-meta", value_name = "KEY")]
     pub unset_meta: Vec<String>,
+    /// Set the estimate in working days, in half-day steps: `2`, `1.5`, `0.5d`.
+    #[arg(long, value_name = "DAYS", conflicts_with = "no_estimate")]
+    pub estimate: Option<String>,
+    /// Clear the estimate.
+    #[arg(long)]
+    pub no_estimate: bool,
+    /// Pin the planned start: YYYY-MM-DD (morning) or RFC 3339 (from 12:00: afternoon).
+    #[arg(long, value_name = "DATE", conflicts_with = "unpin")]
+    pub pin: Option<String>,
+    /// Unpin the start.
+    #[arg(long)]
+    pub unpin: bool,
 }
 
 #[derive(Debug, Args)]

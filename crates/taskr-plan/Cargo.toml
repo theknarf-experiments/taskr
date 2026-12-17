@@ -1,0 +1,23 @@
+[package]
+name = "taskr-plan"
+description = "taskr's planner: schedules open tasks with estimates using clingo (design §15)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+# The solver itself: links clingo 5.8.2 (C++, built with the CMake and Ninja pinned in mise.toml).
+# Without it the crate still builds the pure parts: calendar math, task selection, ASP facts.
+clingo = ["dep:clingo"]
+
+[dependencies]
+clingo = { workspace = true, optional = true }
+jiff.workspace = true
+taskr-model.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
