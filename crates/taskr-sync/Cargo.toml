@@ -1,0 +1,32 @@
+[package]
+name = "taskr-sync"
+description = "taskr's sync layer: the document store and an embedded Subduction node with its transports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+automerge.workspace = true
+blake3.workspace = true
+crossbeam-channel.workspace = true
+future_form.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+sedimentree_core.workspace = true
+sedimentree_fs_storage.workspace = true
+subduction_core.workspace = true
+subduction_crypto.workspace = true
+taskr-model.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

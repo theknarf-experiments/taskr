@@ -22,6 +22,26 @@ getrandom = "0.4.4"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
 
+# The sync stack (taskr-sync). The Subduction 0.21 line: the Iroh and Veilid transports are on it,
+# so move these together (design §9.1).
+subduction_core = { version = "0.21.0", features = ["system_time"] }
+subduction_crypto = "0.12.0"
+sedimentree_core = { version = "0.17.0", features = ["std"] }
+sedimentree_fs_storage = "0.15.0"
+future_form = "0.3"
+async-channel = "2"
+# Not used directly: sedimentree_core hashes with BLAKE3, whose build script otherwise compiles
+# C/assembly (NEON on aarch64) with the system C compiler. `pure` keeps it all Rust, so the
+# workspace builds with only rustup + mise.
+blake3 = { version = "1.8", default-features = false, features = ["pure"] }
+crossbeam-channel = "0.5"
+futures = "0.3"
+hex = "0.4"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "io-std"] }
+tracing = "0.1"
+taskr-model = { path = "crates/taskr-model" }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 unused_qualifications = "warn"
