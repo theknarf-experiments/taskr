@@ -67,9 +67,8 @@ pub enum Command {
     /// Show and change the project's workflow (its statuses).
     #[command(subcommand)]
     Workflow(WorkflowCommand),
-    /// Create, list and show boards.
-    #[command(subcommand)]
-    Board(BoardCommand),
+    /// Open a board in the terminal (`taskr board [name]`), or create, list and show boards.
+    Board(BoardArgs),
     /// Propose when to work on each open task with an estimate, and show deadlines at risk.
     Plan(PlanArgs),
     /// Run the sync server: own the store, keep peers connected, sync followed projects.
@@ -414,6 +413,26 @@ pub enum WorkflowCommand {
         #[arg(long, group = "to")]
         last: bool,
     },
+}
+
+/// `taskr board [<board>] [--dump]` opens the board TUI; `taskr board new|list|show` manage
+/// boards.
+#[derive(Debug, Args)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct BoardArgs {
+    #[command(subcommand)]
+    pub command: Option<BoardCommand>,
+    /// Board name or `automerge:` URL (default: the first board; a picker if there are several).
+    pub board: Option<String>,
+    /// Render one frame as text to stdout and exit, instead of running the TUI.
+    #[arg(long)]
+    pub dump: bool,
+    /// Width of the `--dump` frame (default: the terminal's, else 120).
+    #[arg(long, requires = "dump", value_name = "COLUMNS")]
+    pub width: Option<u16>,
+    /// Height of the `--dump` frame (default: the terminal's, else 40).
+    #[arg(long, requires = "dump", value_name = "ROWS")]
+    pub height: Option<u16>,
 }
 
 #[derive(Debug, Subcommand)]

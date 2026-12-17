@@ -1,6 +1,6 @@
 //! One module per command group; each command returns a [`Report`].
 
-mod board;
+pub(crate) mod board;
 pub mod net;
 mod plan;
 mod project;
@@ -27,7 +27,13 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
         Command::Dep(cmd) => task::dep(ctx, cmd),
         Command::Link(args) => task::link(ctx, args),
         Command::Workflow(cmd) => workflow::run(ctx, cmd),
-        Command::Board(cmd) => board::run(ctx, cmd),
+        Command::Board(args) => match args.command {
+            Some(cmd) => board::run(ctx, cmd),
+            // `main` runs the TUI itself; only a relayed `taskr board` gets here.
+            None => Err(crate::error::CliError::usage(
+                "the board TUI runs in your terminal, not inside `taskr serve`",
+            )),
+        },
         Command::Plan(args) => plan::plan(ctx, args),
         Command::Whoami => net::whoami(ctx),
         Command::Peer(cmd) => net::peer(cmd),

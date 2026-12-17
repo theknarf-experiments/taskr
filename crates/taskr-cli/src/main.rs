@@ -19,6 +19,7 @@ mod output;
 mod relay;
 mod select;
 mod serve;
+mod tui;
 
 use std::process::ExitCode;
 
@@ -50,6 +51,11 @@ fn run(cli: Cli) -> u8 {
         Some(Command::Serve(_)) => serve::main(cli),
         // Peers live in the config, not the store: no need to open it (or relay).
         Some(Command::Peer(cmd)) => render(commands::net::peer(cmd).map(Some), json).print(),
+        // The board TUI opens the store itself, or joins a running `taskr serve` as a peer.
+        Some(Command::Board(cli::BoardArgs { command: None, .. })) => {
+            serve::init_tracing("off");
+            tui::main(cli)
+        }
         Some(_) => {
             serve::init_tracing("off");
             with_store(cli).print()

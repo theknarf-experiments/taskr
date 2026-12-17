@@ -34,6 +34,7 @@ thiserror = "2.0.21"
 taskr-filter = { path = "crates/taskr-filter" }
 taskr-filter-datalog = { path = "crates/taskr-filter-datalog" }
 taskr-model = { path = "crates/taskr-model" }
+taskr-query = { path = "crates/taskr-query" }
 
 # The sync stack (taskr-sync). The Subduction 0.21 line: the Iroh and Veilid transports are on it,
 # so move these together (design §9.1).
@@ -79,6 +80,10 @@ predicates = "3.1.4"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
+# The board TUI (`taskr board`): ratatui's crossterm backend on the crossterm line used for input,
+# so the build has one crossterm.
+crossterm = "0.29.0"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

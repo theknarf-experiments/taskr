@@ -41,6 +41,23 @@ impl Ctx {
         })
     }
 
+    /// Commands over a repo opened elsewhere (the board TUI's temporary store, a sync peer of
+    /// a running `taskr serve`).
+    pub fn with_repo(
+        repo: Arc<Repo>,
+        config: Config,
+        actor: String,
+        project_arg: Option<String>,
+    ) -> Self {
+        Self {
+            repo,
+            config,
+            actor,
+            server: None,
+            project_arg: project_arg.filter(|p| !p.trim().is_empty()),
+        }
+    }
+
     /// A command relayed to `taskr serve`: the server's store and config, the client's project
     /// and (already resolved) name.
     pub fn relayed(

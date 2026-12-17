@@ -1,4 +1,4 @@
-//! `taskr board new | list | show` (the board TUI comes later).
+//! `taskr board new | list | show` (the TUI itself is in `crate::tui`).
 
 use std::fmt::Write as _;
 
@@ -66,7 +66,7 @@ fn list(pc: &ProjectCtx) -> Report {
 }
 
 /// The board named `input` (case-insensitively) or with that URL.
-fn find(pc: &ProjectCtx, input: &str) -> Result<DocUrl> {
+pub(crate) fn find(pc: &ProjectCtx, input: &str) -> Result<DocUrl> {
     let input = input.trim();
     if let Ok(url) = input.parse::<DocUrl>()
         && pc.project.boards.contains_key(&url)
