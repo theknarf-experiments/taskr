@@ -19,6 +19,8 @@ pub struct CliError {
     pub message: String,
     pub details: Map<String, Value>,
     pub exit: u8,
+    /// What people see instead of `message`, when it differs (e.g. a colored report).
+    pub human: Option<String>,
 }
 
 pub type Result<T, E = CliError> = std::result::Result<T, E>;
@@ -31,6 +33,7 @@ impl CliError {
             message: message.into(),
             details: Map::new(),
             exit: EXIT_USER,
+            human: None,
         }
     }
 

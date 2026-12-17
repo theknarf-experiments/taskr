@@ -14,7 +14,12 @@ use crate::output::{Report, Style, TaskDetail, paint};
 
 /// The task as a report: its full detail in JSON, and `headline` (or, if empty, the full
 /// detail) for people.
-fn report(ctx: &Ctx, project: &ProjectCtx, url: DocUrl, headline: String) -> Result<Report> {
+pub(super) fn report(
+    ctx: &Ctx,
+    project: &ProjectCtx,
+    url: DocUrl,
+    headline: String,
+) -> Result<Report> {
     let task = ctx.task(url)?;
     let detail = TaskDetail::new(project, url, &task, |d| {
         ctx.repo.get::<Task>(d).ok().flatten()
@@ -209,6 +214,13 @@ fn move_to(
         .edit::<Task, _>(url, |t| {
             let from = t.status.clone();
             t.set_status(&pc.project, status, by, now)?;
+            // Finished work holds no claim (design §8): whoever finishes it, the lease ends.
+            if matches!(
+                pc.category(status),
+                Some(StatusCategory::Done | StatusCategory::Cancelled)
+            ) {
+                t.claim = None;
+            }
             for link in links {
                 t.add_link(link)?;
             }

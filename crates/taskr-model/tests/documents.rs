@@ -548,6 +548,45 @@ fn concurrent_claims_leave_exactly_one_winner() {
     }
 }
 
+#[test]
+fn concurrent_claims_resolve_to_the_lowest_holder_name() {
+    // Whichever value Automerge shows, the lowest name wins, on both forks and in both orders.
+    for (first, second) in [("alice", "bob"), ("bob", "alice")] {
+        let task = Task::new(PROJECT_URL, "t", "todo", Timestamp(0));
+        let (mut a, mut b) = task_on_two_forks(&task);
+        let now = Timestamp(10);
+        Task::edit(&mut a, |t| t.claim(first, Timestamp(100), now)).unwrap();
+        Task::edit(&mut b, |t| t.claim(second, Timestamp(200), now)).unwrap();
+        let claim = merged(&mut a, &mut b).claim.expect("a claim survives");
+        assert_eq!(claim.by, "alice");
+        assert_eq!(taskr_model::concurrent_claims(&a).len(), 2);
+
+        // The loser can't take it over while the winner's lease runs; the winner renews.
+        assert!(Task::edit(&mut b, |t| t.claim("bob", Timestamp(300), now)).is_err());
+        Task::edit(&mut a, |t| t.claim("alice", Timestamp(300), now)).unwrap();
+        b.merge(&mut a).unwrap();
+        let claim = Task::load(&b).unwrap().claim.unwrap();
+        assert_eq!((claim.by.as_str(), claim.until), ("alice", Timestamp(300)));
+    }
+
+    // A claim beats a concurrent release, and the same holder twice keeps the later lease.
+    let earlier = Claim {
+        by: "x".into(),
+        until: Timestamp(1),
+    };
+    let later = Claim {
+        by: "x".into(),
+        until: Timestamp(2),
+    };
+    assert!(later.wins_over(&earlier) && !earlier.wins_over(&later));
+    let mut task = Task::new(PROJECT_URL, "t", "todo", Timestamp(0));
+    task.claim("old", Timestamp(5), Timestamp(0)).unwrap();
+    let (mut a, mut b) = task_on_two_forks(&task);
+    Task::edit(&mut a, |t| t.release("old")).unwrap();
+    Task::edit(&mut b, |t| t.claim("new", Timestamp(100), Timestamp(10))).unwrap();
+    assert_eq!(merged(&mut a, &mut b).claim.unwrap().by, "new");
+}
+
 /// `Text::update` diffs the old and new strings; check its offsets line up with Automerge's text
 /// indexing once multi-byte characters (accents, emoji) come before the edited span.
 #[test]

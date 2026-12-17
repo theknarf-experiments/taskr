@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use taskr_model::{DocUrl, Project, Status, StatusCategory, Task, short_id};
+use taskr_model::{DocUrl, Project, Status, StatusCategory, Task, Timestamp, short_id};
 use taskr_sync::Repo;
 
 use crate::config::{self, Config};
@@ -21,8 +21,12 @@ pub struct Ctx {
     pub config: Config,
     /// Set when the command runs inside `taskr serve` (relayed from another invocation).
     pub server: Option<Arc<crate::serve::ServerInfo>>,
-    /// The name recorded as `by` in task history.
+    /// The name recorded as `by` in task history; `me` in filters; the holder of claims.
     pub actor: String,
+    /// The clock for filters (`due:<now+3d`, `ready`) and claim leases: the current time, or
+    /// `TASKR_NOW` when set (an RFC 3339 time or milliseconds since the epoch; a hidden hook for
+    /// tests and scripts, read where the command runs).
+    pub now: Timestamp,
     /// `--project` / `TASKR_PROJECT`, unparsed.
     project_arg: Option<String>,
 }
@@ -35,6 +39,7 @@ impl Ctx {
         Ok(Self {
             repo: Arc::new(repo),
             actor,
+            now: clock()?,
             config,
             server: None,
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
@@ -53,6 +58,7 @@ impl Ctx {
             repo,
             config,
             actor,
+            now: clock().unwrap_or_else(|_| Timestamp::now()),
             server: None,
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
         }
@@ -69,6 +75,7 @@ impl Ctx {
             repo: server.repo.clone(),
             config: server.config.clone(),
             actor,
+            now: clock().unwrap_or_else(|_| Timestamp::now()),
             server: Some(server),
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
         }
@@ -190,6 +197,28 @@ impl Ctx {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+/// The current time, or `TASKR_NOW` (see [`Ctx::now`]).
+fn clock() -> Result<Timestamp> {
+    let Some(value) = std::env::var("TASKR_NOW")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    else {
+        return Ok(Timestamp::now());
+    };
+    let value = value.trim();
+    if let Ok(ms) = value.parse::<i64>() {
+        return Ok(Timestamp(ms));
+    }
+    value
+        .parse::<jiff::Timestamp>()
+        .map(|t| Timestamp(t.as_millisecond()))
+        .map_err(|_| {
+            CliError::usage(format!(
+                "invalid TASKR_NOW `{value}`: use an RFC 3339 time or milliseconds since the epoch"
+            ))
+        })
 }
 
 /// The selected project, with its tasks' short ids.

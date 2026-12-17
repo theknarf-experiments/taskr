@@ -1,6 +1,38 @@
 //! The command line, as clap parses it.
 
+use std::ffi::OsString;
+
 use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// Marks a negated filter term so clap takes it as a value, not an option (see
+/// [`protect_negated_terms`]); [`crate::select::join`] removes it.
+pub const NEGATED_MARK: char = '\u{1}';
+
+/// Lets negated filter terms through clap: an argument like `-tag:wip` or `-"some text"` (a `-`,
+/// then a filter key and `:`, or a quote) would otherwise be read as short options. Such
+/// arguments get [`NEGATED_MARK`] in front. Only filter keys are recognised, so no option is
+/// ever mistaken for a term; other negated words need `--` first (`taskr list -- -wip`).
+pub fn protect_negated_terms(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    args.into_iter()
+        .map(|arg| {
+            let Some(text) = arg.to_str() else {
+                return arg;
+            };
+            let Some(rest) = text.strip_prefix('-') else {
+                return arg;
+            };
+            let is_term = rest.starts_with('"')
+                || rest
+                    .split_once(':')
+                    .is_some_and(|(key, _)| taskr_filter::Key::from_name(key).is_some());
+            if is_term {
+                format!("{NEGATED_MARK}{text}").into()
+            } else {
+                arg
+            }
+        })
+        .collect()
+}
 
 #[derive(Debug, Parser)]
 #[command(name = "taskr", version, about)]
@@ -28,10 +60,15 @@ pub enum Command {
     Project(ProjectCommand),
     /// Add a task to the project.
     Add(AddArgs),
-    /// List tasks (default: open tasks, by priority).
+    /// List tasks matching a filter (default: open tasks).
+    #[command(long_about = LIST_HELP)]
     List {
-        /// Filter expression (arrives with the query engine).
+        /// Filter terms, joined by spaces (default: `open:true`), e.g. `ready:true tag:backend`.
+        #[arg(value_name = "FILTER")]
         filter: Vec<String>,
+        /// Print the Datalog the filter compiles to instead of the tasks.
+        #[arg(long)]
+        explain: bool,
     },
     /// Show a task in full.
     Show {
@@ -64,6 +101,17 @@ pub enum Command {
     Dep(DepCommand),
     /// Link a task to a commit, PR, URL or file.
     Link(LinkArgs),
+    /// Claim a task for a while (a lease), or the best ready task with --next.
+    #[command(long_about = CLAIM_HELP, after_long_help = WORKER_LOOP)]
+    Claim(ClaimArgs),
+    /// Claim the best ready task matching a filter: `taskr claim --next`.
+    #[command(after_long_help = WORKER_LOOP)]
+    Next(NextArgs),
+    /// Give up your claim on a task.
+    Release {
+        /// Task id.
+        id: String,
+    },
     /// Show and change the project's workflow (its statuses).
     #[command(subcommand)]
     Workflow(WorkflowCommand),
@@ -82,6 +130,79 @@ pub enum Command {
     Sync(SyncArgs),
     /// Fetch a project (and its tasks and boards) from a peer.
     Clone(CloneArgs),
+}
+
+const LIST_HELP: &str = "\
+List tasks matching a filter (default: `open:true`, the tasks neither done nor cancelled).
+
+Filter terms are ANDed; a comma list is an OR; a leading `-` negates a term; bare words search
+the title and description:
+
+  taskr list ready:true tag:backend,api -tag:wip priority:>=5 due:<now+3d assignee:me login
+
+Keys: status category tag assignee claimed_by project priority due created, and the flags
+ready blocked claimed open done (`true`/`false`). `me` is you (--as, TASKR_AS, the config's
+name). Times: 2027-01-15, 2027-01-15T09:30Z, now, now+3d, now-12h, today. Quote a phrase for
+the filter, not just the shell: '\"two words\"'.
+
+Order: priority (highest first, unset last), then due date (soonest first, unset last), then
+oldest first. A filter syntax error exits with code 2 (`filter_syntax` with --json).";
+
+const CLAIM_HELP: &str = "\
+Claim a task: write a lease `{by: you, until: now + --for}` on it, so other workers leave it
+alone (`ready:true` excludes claimed tasks). `--renew` extends your own lease while you work;
+`taskr done`, `taskr cancel` and `taskr release` clear it, and an expired lease counts as no
+claim, so a crashed worker's task becomes claimable again.
+
+`--next [FILTER]` picks the best `ready:true` task matching the filter, in this order: priority
+(highest first, unset last), then due date (soonest first, unset last), then oldest first. It
+claims it, and if it loses the claim to another worker it tries the next one. Nothing ready
+exits with code 1 and error kind `nothing_ready`.
+
+Claims are at-least-once (usually once), not locks. On one store (one machine, or through a
+running `taskr serve`) claims are atomic. Across peers, a claim is written, synced with the
+peers within reach (a few seconds at most) and re-read: if another worker claimed the same task concurrently, the claim
+with the lowest holder name wins on every peer and the others back off. Peers that are apart
+can both run a task, so make the work idempotent.";
+
+const WORKER_LOOP: &str = "\
+An agent worker loop:
+
+  export TASKR_AS=agent-1
+  while true; do
+    if task=$(taskr --json claim --next --for 1h tag:agent); then
+      id=$(printf '%s' \"$task\" | jq -r .id)
+      do-the-work \"$id\"            # long jobs: taskr claim \"$id\" --renew --for 1h
+      taskr done \"$id\"
+    else
+      sleep 60                   # exit 1, kind nothing_ready (other errors: back off too)
+    fi
+  done";
+
+#[derive(Debug, Args)]
+pub struct ClaimArgs {
+    /// The task id; with --next, filter terms instead (ANDed with `ready:true`).
+    #[arg(value_name = "ID|FILTER")]
+    pub args: Vec<String>,
+    /// Claim the best ready task matching the filter.
+    #[arg(long)]
+    pub next: bool,
+    /// How long the lease lasts: `30m`, `1h`, `1h30m`, `2d` (units s m h d w).
+    #[arg(long = "for", value_name = "DURATION", default_value = "30m")]
+    pub duration: String,
+    /// Extend your own claim (fails if you don't hold it).
+    #[arg(long, conflicts_with = "next")]
+    pub renew: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct NextArgs {
+    /// Filter terms (ANDed with `ready:true`).
+    #[arg(value_name = "FILTER")]
+    pub filter: Vec<String>,
+    /// How long the lease lasts: `30m`, `1h`, `1h30m`, `2d` (units s m h d w).
+    #[arg(long = "for", value_name = "DURATION", default_value = "30m")]
+    pub duration: String,
 }
 
 #[derive(Debug, Args)]

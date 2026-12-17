@@ -494,6 +494,61 @@ pub struct Claim {
     pub until: Timestamp,
 }
 
+impl Claim {
+    /// Whether `self` wins over `other` when both were written concurrently (an Automerge
+    /// conflict on the task's `claim` field, after peers that claimed while apart sync).
+    ///
+    /// **The lowest holder name wins** (byte order); the same holder twice keeps the later
+    /// `until`. The rule reads only the claims, never a clock, so every peer that holds the same
+    /// changes picks the same winner, whichever value Automerge itself happens to show.
+    pub fn wins_over(&self, other: &Claim) -> bool {
+        (self.by.as_str(), std::cmp::Reverse(self.until))
+            < (other.by.as_str(), std::cmp::Reverse(other.until))
+    }
+}
+
+/// Every claim the task document `doc` holds at once: none or one normally, several when peers
+/// claimed concurrently and merged (Automerge keeps all of them as a conflict). A concurrent
+/// release (a `null` claim) is not a claim and is left out.
+pub fn concurrent_claims(doc: &impl automerge::ReadDoc) -> Vec<Claim> {
+    use automerge::{ObjType, ROOT, ScalarValue, Value};
+    let Ok(values) = doc.get_all(ROOT, "claim") else {
+        return Vec::new();
+    };
+    values
+        .into_iter()
+        .filter_map(|(value, id)| {
+            if !matches!(value, Value::Object(ObjType::Map)) {
+                return None;
+            }
+            let by = match doc.get(&id, "by").ok()?? {
+                (Value::Scalar(s), _) => match &*s {
+                    ScalarValue::Str(by) => by.to_string(),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            let until = match doc.get(&id, "until").ok()?? {
+                (Value::Scalar(s), _) => match &*s {
+                    ScalarValue::Timestamp(t) | ScalarValue::Int(t) => Timestamp(*t),
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some(Claim { by, until })
+        })
+        .collect()
+}
+
+/// The claim that counts for the task document `doc`: the winner ([`Claim::wins_over`]) among
+/// its [`concurrent_claims`], or `None` when it holds no claim. [`Task`]'s
+/// [`Document::load`](crate::Document::load) applies it, so every reader agrees.
+pub fn winning_claim(doc: &impl automerge::ReadDoc) -> Option<Claim> {
+    concurrent_claims(doc)
+        .into_iter()
+        .reduce(|best, c| if c.wins_over(&best) { c } else { best })
+}
+
 /// The task's counterpart in one external tracker.
 #[derive(Debug, Clone, PartialEq, Eq, Reconcile, Hydrate)]
 pub struct ExternalLink {

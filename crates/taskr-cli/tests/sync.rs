@@ -515,3 +515,91 @@ fn whoami_without_serve_derives_the_iroh_id() {
     #[cfg(feature = "veilid")]
     assert_eq!(me["veilid_status"], "unknown (serve not running)");
 }
+
+/// Claims race across peers (design §8): each claim syncs the task with the peers within reach
+/// and re-reads it; concurrent claims resolve to the lowest holder name on every peer, and the
+/// loser backs off.
+#[test]
+fn concurrent_claims_on_two_peers_resolve_the_same_way() {
+    let a = Env::new("store-a");
+    let b = Env::new("store-b");
+    let project = a.project("Shared", "SHR");
+    let t1 = a.add(&project, "One");
+    let t2 = a.add(&project, "Two");
+    let added = |title: &str, priority: &str| {
+        a.ok(&["-p", &project, "add", title, "--priority", priority])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let t3 = added("Three", "9");
+    let t4 = added("Four", "1");
+    let listen = format!("unix:{}", a.path("sync.sock").display());
+    let _serve = a.serve(&["--no-iroh", "--no-veilid", "--listen", &listen]);
+    b.ok(&["peer", "add", "a", &listen]);
+    b.ok(&["clone", &project, "--from", "a"]);
+    let on = |env: &Env, args: &[&str]| {
+        let mut all = vec!["-p", project.as_str()];
+        all.extend_from_slice(args);
+        env.ok(&all)
+    };
+    let holder = |env: &Env, id: &str| on(env, &["show", id])["claim"]["by"].clone();
+
+    // t1: bob claims on A (B doesn't see it); alice claims on B, syncs with A and wins.
+    assert_eq!(on(&a, &["--as", "bob", "claim", &t1])["claim"]["by"], "bob");
+    assert_eq!(
+        on(&b, &["--as", "alice", "claim", &t1])["claim"]["by"],
+        "alice"
+    );
+    // t2: alice claims on A; bob claims on B, syncs, sees alice's claim win and backs off.
+    on(&a, &["--as", "alice", "claim", &t2]);
+    let e = b.err(&["-p", &project, "--as", "bob", "claim", &t2], 1);
+    assert_eq!(e["kind"], "claim_lost", "{e}");
+    assert_eq!(e["by"], "alice");
+    // Both peers agree.
+    for env in [&a, &b] {
+        assert_eq!(holder(env, &t1), "alice");
+        assert_eq!(holder(env, &t2), "alice");
+    }
+    let e = a.err(&["-p", &project, "--as", "bob", "claim", &t1], 1);
+    assert_eq!(e["kind"], "claimed");
+
+    // `claim --next`: the best candidate is lost to a concurrent claim, the next one is taken.
+    on(&a, &["--as", "alice", "claim", &t3]);
+    let t = on(&b, &["--as", "bob", "claim", "--next"]);
+    assert_eq!(t["id"], t4.as_str());
+    assert_eq!(t["claim"]["by"], "bob");
+    assert_eq!(holder(&a, &t3), "alice");
+    assert_eq!(holder(&b, &t3), "alice");
+}
+
+/// Workers going through one `taskr serve` (commands run one at a time there) never get the
+/// same task.
+#[test]
+fn workers_racing_through_serve_get_different_tasks() {
+    let env = Env::new("server");
+    let project = env.project("Queue", "QUE");
+    let mut tasks: Vec<String> = (0..5)
+        .map(|i| env.add(&project, &format!("Job {i}")))
+        .collect();
+    let _serve = env.serve(&["--no-iroh", "--no-veilid"]);
+    let mut got: Vec<String> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..5)
+            .map(|i| {
+                let (env, project) = (&env, &project);
+                s.spawn(move || {
+                    let worker = format!("worker-{i}");
+                    let t = env.ok(&["-p", project, "--as", &worker, "claim", "--next"]);
+                    assert_eq!(t["claim"]["by"], worker.as_str());
+                    t["id"].as_str().unwrap().to_owned()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    got.sort();
+    tasks.sort();
+    assert_eq!(got, tasks);
+    let e = env.err(&["-p", &project, "claim", "--next"], 1);
+    assert_eq!(e["kind"], "nothing_ready");
+}

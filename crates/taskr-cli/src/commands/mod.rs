@@ -1,23 +1,26 @@
 //! One module per command group; each command returns a [`Report`].
 
 pub(crate) mod board;
+mod claim;
 pub mod net;
 mod plan;
 mod project;
 mod task;
 mod workflow;
 
+use serde_json::json;
+
 use crate::cli::Command;
 use crate::context::Ctx;
 use crate::error::Result;
-use crate::output::{self, Report};
+use crate::output::{self, Report, TaskRow};
 use crate::select;
 
 pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
     match command {
         Command::Project(cmd) => project::run(ctx, cmd),
         Command::Add(args) => task::add(ctx, args),
-        Command::List { filter } => list(ctx, &filter),
+        Command::List { filter, explain } => list(ctx, &filter, explain),
         Command::Show { id } => task::show(ctx, &id),
         Command::Edit(args) => task::edit(ctx, args),
         Command::Status { id, status } => task::status(ctx, &id, &status),
@@ -26,6 +29,9 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
         Command::Cancel { id } => task::cancel(ctx, &id),
         Command::Dep(cmd) => task::dep(ctx, cmd),
         Command::Link(args) => task::link(ctx, args),
+        Command::Claim(args) => claim::claim(ctx, args),
+        Command::Next(args) => claim::next(ctx, &args.filter, &args.duration),
+        Command::Release { id } => claim::release(ctx, &id),
         Command::Workflow(cmd) => workflow::run(ctx, cmd),
         Command::Board(args) => match args.command {
             Some(cmd) => board::run(ctx, cmd),
@@ -43,14 +49,29 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
     }
 }
 
-fn list(ctx: &Ctx, filter: &[String]) -> Result<Report> {
-    let project = ctx.project()?;
-    let filter = (!filter.is_empty()).then(|| filter.join(" "));
-    let rows = select::select(ctx, &project, filter.as_deref())?;
-    let human = if rows.is_empty() {
-        "No open tasks.".to_owned()
+fn list(ctx: &Ctx, words: &[String], explain: bool) -> Result<Report> {
+    let src = if words.is_empty() {
+        select::DEFAULT_LIST_FILTER.to_owned()
     } else {
-        output::task_table(&rows)
+        select::join(words)
     };
-    Ok(Report::new(serde_json::json!({ "tasks": rows }), human))
+    if explain {
+        let datalog = select::explain(&src)?;
+        return Ok(Report::new(
+            json!({ "filter": src, "datalog": datalog }),
+            datalog.trim_end(),
+        ));
+    }
+    let filter = select::parse(&src)?;
+    let project = ctx.project()?;
+    let rows: Vec<TaskRow> = select::select(ctx, &project, &filter)?
+        .iter()
+        .map(|(url, task)| TaskRow::new(&project, *url, task))
+        .collect();
+    let human = match (rows.is_empty(), words.is_empty()) {
+        (false, _) => output::task_table(&rows),
+        (true, true) => "No open tasks.".to_owned(),
+        (true, false) => "No tasks match.".to_owned(),
+    };
+    Ok(Report::new(json!({ "tasks": rows }), human))
 }

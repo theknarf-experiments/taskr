@@ -75,5 +75,17 @@ pub trait Document: Reconcile + Hydrate {
 }
 
 impl Document for crate::Project {}
-impl Document for crate::Task {}
+/// A task's `claim` is resolved by taskr's rule rather than Automerge's pick when peers claimed
+/// concurrently ([`crate::Claim::wins_over`]), so every reader agrees on the holder. The
+/// conflict may stay in the document (until a different holder's claim replaces it); every read
+/// resolves it the same way.
+impl Document for crate::Task {
+    fn load(doc: &AutoCommit) -> Result<Self, Error> {
+        let mut task: crate::Task = autosurgeon::hydrate(doc)?;
+        if let Some(claim) = crate::task::winning_claim(doc) {
+            task.claim = Some(claim);
+        }
+        Ok(task)
+    }
+}
 impl Document for crate::Board {}

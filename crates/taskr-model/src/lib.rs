@@ -46,7 +46,7 @@ pub use project::{
 };
 pub use task::{
     Claim, ExternalLink, ExternalState, HistoryEntry, Link, LinkKind, MAX_ESTIMATE, Task,
-    check_dependency,
+    check_dependency, concurrent_claims, winning_claim,
 };
 pub use text::CollabText;
 pub use timestamp::Timestamp;

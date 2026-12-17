@@ -164,8 +164,10 @@ fn task_lifecycle() {
         .assert()
         .success()
         .stdout(predicate::str::contains("ID").and(predicate::str::contains("Ship it")));
-    let e = env.err(&p, &["list", "tag:backend"], 1);
-    assert_eq!(e["kind"], "filter_unsupported");
+    assert_eq!(
+        ids(&env.ok(&p, &["list", "tag:backend"])),
+        std::slice::from_ref(&a_id)
+    );
 
     // Show, human and JSON; short ids without the key and full URLs resolve too.
     let short = a_id.strip_prefix("TSK-").unwrap();

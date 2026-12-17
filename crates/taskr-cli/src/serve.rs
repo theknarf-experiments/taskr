@@ -587,7 +587,8 @@ fn run_relayed(info: &Arc<ServerInfo>, request: CommandRequest) -> Outcome {
             false,
         );
     }
-    let mut cli = match <Cli as clap::Parser>::try_parse_from(&request.argv) {
+    let argv = crate::cli::protect_negated_terms(request.argv.iter().map(Into::into));
+    let mut cli = match <Cli as clap::Parser>::try_parse_from(argv) {
         Ok(cli) => cli,
         Err(e) => {
             let message = e.render().to_string();

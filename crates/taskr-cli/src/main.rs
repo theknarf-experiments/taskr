@@ -33,7 +33,7 @@ use crate::relay::{CommandRequest, Outcome};
 
 fn main() -> ExitCode {
     output::init_color();
-    let cli = match Cli::try_parse() {
+    let cli = match Cli::try_parse_from(cli::protect_negated_terms(std::env::args_os())) {
         Ok(cli) => cli,
         Err(e) => return usage_error(e),
     };
@@ -129,8 +129,8 @@ pub(crate) fn render(result: Result<Option<Report>>, json: bool) -> Outcome {
             if json {
                 outcome.stdout = format!("{}\n", e.to_json());
             } else {
-                outcome.stderr =
-                    format!("{} {}\n", paint("error:", Style::Category(None)), e.message);
+                let message = e.human.as_deref().unwrap_or(&e.message);
+                outcome.stderr = format!("{} {message}\n", paint("error:", Style::Category(None)));
             }
             outcome
         }

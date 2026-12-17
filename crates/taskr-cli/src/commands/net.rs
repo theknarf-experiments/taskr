@@ -329,6 +329,39 @@ fn sync_until_complete(repo: &Repo, timeout: Duration) -> Result<(usize, usize)>
     Ok((sent, received))
 }
 
+/// Syncs the one document `url` with the peers within reach, at most `timeout` per peer, and
+/// ignores the ones that fail (being offline is fine). Inside `taskr serve`: the connected
+/// peers. Without a server: the configured peers, dialled for this (never Veilid, which takes
+/// minutes to attach). For `claim`: a concurrent claim shows up before the re-read.
+pub(super) fn sync_doc_with_peers(ctx: &Ctx, url: DocUrl, timeout: Duration) {
+    if ctx.server.is_some() {
+        if !ctx.repo.peers().is_empty()
+            && let Err(e) = ctx.repo.sync_doc(url, timeout)
+        {
+            tracing::debug!("syncing {url} with the connected peers: {e}");
+        }
+        return;
+    }
+    let Ok(peers) = Peers::load() else { return };
+    for name in peers.peers.keys() {
+        let Ok(target) = resolve(&peers, name) else {
+            continue;
+        };
+        if matches!(target.addr, PeerAddr::Veilid(_)) {
+            continue;
+        }
+        match connect(ctx, &target, timeout) {
+            Ok((peer, conn)) => {
+                if let Err(e) = ctx.repo.sync_doc(url, timeout) {
+                    tracing::debug!("syncing {url} with {name}: {e}");
+                }
+                release(&ctx.repo, peer, conn);
+            }
+            Err(e) => tracing::debug!("reaching {name}: {}", e.message),
+        }
+    }
+}
+
 // --- sync --------------------------------------------------------------------------------
 
 pub fn sync(ctx: &Ctx, args: SyncArgs) -> Result<Report> {
