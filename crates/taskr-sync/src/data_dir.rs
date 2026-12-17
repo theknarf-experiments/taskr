@@ -38,20 +38,24 @@ impl DirLock {
 
 /// The store's Ed25519 key, from the hex seed in `path`, made (and written) on first use.
 pub(crate) fn load_or_create_identity(path: &Path) -> Result<MemorySigner, Error> {
-    let seed = match std::fs::read_to_string(path) {
+    Ok(MemorySigner::from_bytes(&load_or_create_seed(path)?))
+}
+
+/// A 32-byte secret kept as hex in `path` (readable by its owner only), made on first use.
+pub(crate) fn load_or_create_seed(path: &Path) -> Result<[u8; 32], Error> {
+    match std::fs::read_to_string(path) {
         Ok(hex_seed) => hex::decode(hex_seed.trim())
             .ok()
             .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-            .ok_or_else(|| Error::Storage(format!("corrupt identity file {}", path.display())))?,
+            .ok_or_else(|| Error::Storage(format!("corrupt key file {}", path.display()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut seed = [0u8; 32];
             getrandom::fill(&mut seed).map_err(|e| Error::Io(std::io::Error::other(e)))?;
             write_private(path, hex::encode(seed).as_bytes())?;
-            seed
+            Ok(seed)
         }
-        Err(e) => return Err(e.into()),
-    };
-    Ok(MemorySigner::from_bytes(&seed))
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Writes a new file readable by its owner only (where the platform has such modes).

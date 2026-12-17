@@ -24,9 +24,31 @@ taskr-model.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+iroh = { workspace = true, optional = true }
+subduction_iroh = { workspace = true, optional = true }
+subduction_veilid = { workspace = true, optional = true }
+
+[features]
+default = []
+## The Iroh (QUIC) transport.
+iroh = ["dep:iroh", "dep:subduction_iroh"]
+## The Veilid (private route) transport. veilid-core is MPL-2.0.
+veilid = ["dep:subduction_veilid"]
+## TESTS ONLY: Veilid on veilid-core's in-process mock network. Never enable in a build that
+## ships: the mock cannot reach real peers. `Repo::start_veilid` refuses a mock network unless
+## `VeilidOptions::allow_mock_network` is set, so an accidental unification fails loudly.
+veilid-mock = ["veilid", "subduction_veilid/mock-api"]
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[test]]
+name = "iroh"
+required-features = ["iroh"]
+
+[[test]]
+name = "veilid"
+required-features = ["veilid-mock"]
 
 [lints]
 workspace = true

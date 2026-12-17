@@ -39,6 +39,14 @@ futures = "0.3"
 hex = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "io-std"] }
+# Transports (taskr-sync features `iroh` and `veilid`).
+subduction_iroh = "0.13.0"
+iroh = "1.0"
+# The fork's `veilid-transport` branch at its last commit on the subduction_core 0.21 line
+# (60ea317, "bound dead-route recovery so peers redial after restarts"). The branch head
+# (45582b0) merges upstream main and moves to 0.22; its subduction_veilid differs only in `rand`
+# API updates. [patch.crates-io] below points the core crates at the same rev.
+subduction_veilid = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f", default-features = false, features = ["server"] }
 tracing = "0.1"
 taskr-model = { path = "crates/taskr-model" }
 taskr-sync = { path = "crates/taskr-sync" }
@@ -74,3 +82,12 @@ unimplemented = "warn"
 # vendor/*/VENDORED.md.
 clingo = { path = "vendor/clingo" }
 clingo-sys = { path = "vendor/clingo-sys" }
+
+# A git dependency builds its workspace siblings from git, so without this subduction_veilid
+# would bring a second subduction_core (and sedimentree_core, subduction_crypto) whose types do
+# not match ours. These are the fork's copies at the same rev: identical to the crates.io
+# releases except one subduction_core fix (c5bde74: don't forward requests to peers who are
+# denied access). Check with `cargo tree -d`: no subduction_* or sedimentree_* duplicates.
+subduction_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
+subduction_crypto = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
+sedimentree_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }

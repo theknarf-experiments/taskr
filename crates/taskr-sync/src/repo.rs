@@ -101,6 +101,29 @@ pub enum Error {
     Sync(String),
     #[error("did not finish within {0:?}")]
     Timeout(Duration),
+    #[error(transparent)]
+    InvalidAddress(#[from] crate::addr::AddrParseError),
+    /// A transport (its endpoint, or connecting over it) failed.
+    #[error("{transport}: {message}")]
+    Transport {
+        transport: &'static str,
+        message: String,
+    },
+    /// The transport needed is not started ([`Repo::start_iroh`], [`Repo::start_veilid`]).
+    #[error("the {0} transport is not started")]
+    NotStarted(&'static str),
+    /// Not possible in this build or with this kind of address.
+    #[error("unsupported: {0}")]
+    Unsupported(String),
+}
+
+/// A [`Error::Transport`] from `transport`.
+#[cfg(any(feature = "iroh", feature = "veilid"))]
+pub(crate) fn transport_err(transport: &'static str, e: impl std::fmt::Display) -> Error {
+    Error::Transport {
+        transport,
+        message: e.to_string(),
+    }
 }
 
 pub(crate) fn storage_err(e: impl std::fmt::Display) -> Error {
@@ -166,12 +189,20 @@ impl std::fmt::Debug for Repo {
 
 pub(crate) struct Shared {
     pub(crate) node: Node,
-    signer: MemorySigner,
+    pub(crate) signer: MemorySigner,
     store: FsStorage,
     pub(crate) docs: Mutex<HashMap<DocUrl, Arc<OpenDoc>>>,
     /// Projects whose task and board links are opened (and so fetched) as they appear.
     pub(crate) followed: Mutex<HashSet<DocUrl>>,
     listeners: Mutex<Vec<crossbeam_channel::Sender<RepoEvent>>>,
+    /// Supervisors keeping peers connected ([`Repo::keep_peer`]).
+    pub(crate) kept: Mutex<crate::net::Kept>,
+    /// The Iroh endpoint, once started.
+    #[cfg(feature = "iroh")]
+    pub(crate) iroh: Mutex<Option<crate::iroh_net::IrohRuntime>>,
+    /// The Veilid endpoint and its status.
+    #[cfg(feature = "veilid")]
+    pub(crate) veilid: crate::veilid_net::VeilidSlot,
 }
 
 /// A document the repo has open: its in-memory state and the task watching it.
@@ -269,6 +300,11 @@ impl Repo {
             docs: Mutex::default(),
             followed: Mutex::default(),
             listeners: Mutex::default(),
+            kept: Mutex::default(),
+            #[cfg(feature = "iroh")]
+            iroh: Mutex::default(),
+            #[cfg(feature = "veilid")]
+            veilid: crate::veilid_net::VeilidSlot::default(),
         });
         Ok(Self {
             shared,
@@ -611,16 +647,31 @@ impl Repo {
     }
 }
 
+impl Repo {
+    /// Closes the repo: what dropping it does (stops redialling, closes every connection and
+    /// endpoint, shuts the node down and unlocks the store), spelled out.
+    pub fn close(self) {
+        drop(self);
+    }
+}
+
 impl Drop for Repo {
     fn drop(&mut self) {
-        // Stop watching (aborts the watch tasks), then close connections and the node.
+        // Stop redialling and watching (aborts the watch tasks), then close connections,
+        // endpoints and the node.
+        self.shared.forget_all_peers();
         let docs = std::mem::take(&mut *lock(&self.shared.docs));
         drop(docs);
         lock(&self.shared.listeners).clear();
         if let Some(runtime) = self.runtime.take() {
-            let node = self.shared.node.clone();
+            let shared = self.shared.clone();
             runtime.block_on(async move {
+                let node = shared.node.clone();
                 let _ = tokio::time::timeout(Duration::from_secs(2), node.disconnect_all()).await;
+                #[cfg(feature = "iroh")]
+                shared.stop_iroh().await;
+                #[cfg(feature = "veilid")]
+                shared.stop_veilid().await;
             });
             self.shared.node.shutdown();
             runtime.shutdown_timeout(Duration::from_secs(2));
@@ -825,7 +876,7 @@ impl Shared {
         }
     }
 
-    async fn add_connection(
+    pub(crate) async fn add_connection(
         self: &Arc<Self>,
         conn: Authenticated<Conn, Sendable>,
         transport: PeerTransport,

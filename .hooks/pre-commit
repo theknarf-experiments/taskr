@@ -11,3 +11,8 @@ echo "==> clippy"
 cargo clippy --workspace --all-targets -- -D warnings
 echo "==> test"
 cargo nextest run --workspace --no-tests=pass
+# The transports are features of taskr-sync; the Veilid tests run on veilid-core's mock network
+# (`veilid-mock`, test-only), which never enters the workspace builds above.
+echo "==> clippy + test taskr-sync transports (iroh, veilid-mock)"
+cargo clippy -p taskr-sync --all-features --all-targets -- -D warnings
+cargo nextest run -p taskr-sync --features iroh,veilid-mock

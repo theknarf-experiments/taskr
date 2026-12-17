@@ -12,7 +12,13 @@
 //! Transports whose crates hand back an already authenticated connection of their own type
 //! (`subduction_iroh`, `subduction_veilid`) get a variant each behind a cargo feature (`iroh`,
 //! `veilid`); their `Authenticated<TheirConn>` is `.map()`ped into the enum and added to the node
-//! directly, skipping our handshake.
+//! directly, skipping our handshake:
+//!
+//! - [`PeerTransport::Iroh`]: a QUIC stream of an Iroh connection (`IrohConnection`).
+//! - [`PeerTransport::Veilid`]: a session over Veilid private routes (`VeilidConnection`).
+//!
+//! Both wrap the transport crate's connection with a close signal, set when its listener task
+//! ends or the connection is closed, which is what [`PeerTransport::closed`] waits on.
 //!
 //! Every frame is at most [`MAX_FRAME_BYTES`] (or a transport's own smaller limit), checked when
 //! sent and when a length prefix arrives: an oversized incoming frame closes the connection
@@ -53,6 +59,12 @@ pub enum PeerTransport {
     Stream(StreamTransport),
     /// Frames over in-process channels.
     Channel(ChannelTransport),
+    /// An Iroh (QUIC) connection, authenticated by `subduction_iroh`.
+    #[cfg(feature = "iroh")]
+    Iroh(IrohConnection),
+    /// A Veilid private-route session, authenticated by `subduction_veilid`.
+    #[cfg(feature = "veilid")]
+    Veilid(VeilidConnection),
 }
 
 impl PeerTransport {
@@ -61,22 +73,61 @@ impl PeerTransport {
         match self {
             Self::Stream(t) => t.link.closed().await,
             Self::Channel(t) => t.link.closed().await,
+            #[cfg(feature = "iroh")]
+            Self::Iroh(t) => t.closed.wait().await,
+            #[cfg(feature = "veilid")]
+            Self::Veilid(t) => t.closed.wait().await,
         }
     }
 
     /// Closes the connection.
     pub fn close(&self) {
+        self.close_because("closed locally");
+    }
+
+    /// Closes the connection, recording `why` (unless it is closed already).
+    pub(crate) fn close_because(&self, why: &str) {
         match self {
-            Self::Stream(t) => t.link.close("closed locally"),
-            Self::Channel(t) => t.link.close("closed locally"),
+            Self::Stream(t) => t.link.close(why),
+            Self::Channel(t) => t.link.close(why),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(t) => t.close(why),
+            #[cfg(feature = "veilid")]
+            Self::Veilid(t) => t.close(why),
         }
     }
 
-    fn link(&self) -> &FrameLink {
+    /// The transport's name, for logs.
+    pub fn kind(&self) -> &'static str {
         match self {
-            Self::Stream(t) => &t.link,
-            Self::Channel(t) => &t.link,
+            Self::Stream(_) => "stream",
+            Self::Channel(_) => "channel",
+            #[cfg(feature = "iroh")]
+            Self::Iroh(_) => "iroh",
+            #[cfg(feature = "veilid")]
+            Self::Veilid(_) => "veilid",
         }
+    }
+
+    /// The link of a transport we frame (and handshake over) ourselves; `None` for those that
+    /// bring their own.
+    fn link(&self) -> Option<&FrameLink> {
+        match self {
+            Self::Stream(t) => Some(&t.link),
+            Self::Channel(t) => Some(&t.link),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(_) => None,
+            #[cfg(feature = "veilid")]
+            Self::Veilid(_) => None,
+        }
+    }
+
+    /// For [`Handshake`] on a transport that runs its own handshake.
+    fn no_handshake(&self) -> TransportError {
+        TransportError::Closed(format!(
+            "the {} transport runs its own handshake",
+            self.kind()
+        ))
     }
 }
 
@@ -98,12 +149,37 @@ impl Transport<Sendable> for PeerTransport {
     type DisconnectionError = TransportError;
 
     fn send_bytes(&self, bytes: &[u8]) -> BoxFuture<'_, Result<(), TransportError>> {
-        let bytes = bytes.to_vec();
-        self.link().send(bytes).boxed()
+        match self {
+            Self::Stream(t) => t.link.send(bytes.to_vec()).boxed(),
+            Self::Channel(t) => t.link.send(bytes.to_vec()).boxed(),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(t) => {
+                let send = t.conn.send_bytes(bytes);
+                async move { send.await.map_err(|e| t.closed.error(e)) }.boxed()
+            }
+            #[cfg(feature = "veilid")]
+            Self::Veilid(t) => {
+                let send = t.conn.send_bytes(bytes);
+                async move { send.await.map_err(|e| t.closed.error(e)) }.boxed()
+            }
+        }
     }
 
     fn recv_bytes(&self) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
-        self.link().recv().boxed()
+        match self {
+            Self::Stream(t) => t.link.recv().boxed(),
+            Self::Channel(t) => t.link.recv().boxed(),
+            #[cfg(feature = "iroh")]
+            Self::Iroh(t) => {
+                let recv = t.conn.recv_bytes();
+                async move { recv.await.map_err(|e| t.closed.error(e)) }.boxed()
+            }
+            #[cfg(feature = "veilid")]
+            Self::Veilid(t) => {
+                let recv = t.conn.recv_bytes();
+                async move { recv.await.map_err(|e| t.closed.error(e)) }.boxed()
+            }
+        }
     }
 
     fn disconnect(&self) -> BoxFuture<'_, Result<(), TransportError>> {
@@ -112,15 +188,133 @@ impl Transport<Sendable> for PeerTransport {
     }
 }
 
+/// Our handshake runs only over transports we frame ourselves; Iroh and Veilid connections
+/// arrive authenticated, and refuse it.
 impl Handshake<Sendable> for PeerTransport {
     type Error = TransportError;
 
     fn send(&mut self, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), TransportError>> {
-        self.link().send(bytes).boxed()
+        let sent = match self.link() {
+            Some(link) => Ok(link.send(bytes)),
+            None => Err(self.no_handshake()),
+        };
+        async move { sent?.await }.boxed()
     }
 
     fn recv(&mut self) -> BoxFuture<'_, Result<Vec<u8>, TransportError>> {
-        self.link().recv().boxed()
+        let received = match self.link() {
+            Some(link) => Ok(link.recv()),
+            None => Err(self.no_handshake()),
+        };
+        async move { received?.await }.boxed()
+    }
+}
+
+/// Whether a connection has closed, and why: set once, by whoever notices first (its listener
+/// task ending, or a local close). Clones share the state.
+#[cfg(any(feature = "iroh", feature = "veilid"))]
+#[derive(Clone, Default)]
+pub(crate) struct CloseSignal {
+    state: Arc<watch::Sender<Option<String>>>,
+}
+
+#[cfg(any(feature = "iroh", feature = "veilid"))]
+impl CloseSignal {
+    /// Records `why` unless already closed.
+    pub(crate) fn set(&self, why: &str) {
+        self.state.send_if_modified(|state| {
+            let first = state.is_none();
+            if first {
+                *state = Some(why.to_owned());
+            }
+            first
+        });
+    }
+
+    pub(crate) async fn wait(&self) -> String {
+        let mut rx = self.state.subscribe();
+        let why = rx.wait_for(Option::is_some).await.map(|s| s.clone());
+        why.ok().flatten().unwrap_or_else(|| "closed".to_owned())
+    }
+
+    /// A transport error after `e`, with the close reason if there is one.
+    fn error(&self, e: impl std::fmt::Display) -> TransportError {
+        let why = self.state.borrow().clone();
+        TransportError::Closed(why.unwrap_or_else(|| e.to_string()))
+    }
+}
+
+#[cfg(any(feature = "iroh", feature = "veilid"))]
+impl std::fmt::Debug for CloseSignal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("CloseSignal")
+            .field(&*self.state.borrow())
+            .finish()
+    }
+}
+
+/// An Iroh connection: `subduction_iroh`'s transport plus its close signal.
+#[cfg(feature = "iroh")]
+#[derive(Debug, Clone)]
+pub struct IrohConnection {
+    pub(crate) conn: subduction_iroh::transport::IrohTransport,
+    pub(crate) closed: CloseSignal,
+}
+
+#[cfg(feature = "iroh")]
+impl IrohConnection {
+    pub(crate) fn new(conn: subduction_iroh::transport::IrohTransport) -> Self {
+        Self {
+            conn,
+            closed: CloseSignal::default(),
+        }
+    }
+
+    pub(crate) fn close(&self, why: &str) {
+        self.closed.set(why);
+        self.conn.close();
+    }
+
+    /// The remote's Iroh endpoint id (not its peer id: the Subduction key is separate).
+    pub fn remote_endpoint_id(&self) -> iroh::EndpointId {
+        self.conn.quic_connection().remote_id()
+    }
+}
+
+#[cfg(feature = "iroh")]
+impl PartialEq for IrohConnection {
+    fn eq(&self, other: &Self) -> bool {
+        self.conn == other.conn
+    }
+}
+
+/// A Veilid session: `subduction_veilid`'s transport plus its close signal.
+#[cfg(feature = "veilid")]
+#[derive(Debug, Clone)]
+pub struct VeilidConnection {
+    pub(crate) conn: subduction_veilid::transport::VeilidTransport,
+    pub(crate) closed: CloseSignal,
+}
+
+#[cfg(feature = "veilid")]
+impl VeilidConnection {
+    pub(crate) fn new(conn: subduction_veilid::transport::VeilidTransport) -> Self {
+        Self {
+            conn,
+            closed: CloseSignal::default(),
+        }
+    }
+
+    pub(crate) fn close(&self, why: &str) {
+        self.closed.set(why);
+        self.conn.close();
+    }
+}
+
+#[cfg(feature = "veilid")]
+impl PartialEq for VeilidConnection {
+    fn eq(&self, other: &Self) -> bool {
+        self.conn == other.conn
     }
 }
 
