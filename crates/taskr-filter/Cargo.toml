@@ -1,0 +1,15 @@
+[package]
+name = "taskr-filter"
+description = "taskr's filter shorthand (`status:todo tag:backend ready:true`): parser and error reports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ariadne.workspace = true
+chumsky.workspace = true
+
+[lints]
+workspace = true

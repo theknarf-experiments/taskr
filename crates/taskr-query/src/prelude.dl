@@ -1,0 +1,69 @@
+// taskr's base program: the relations documents become, the standard rules, and the sync
+// barrier the engine uses to know when results are current.
+//
+// Unset optional task fields (priority, assignee, deadline, description) have no row, rather
+// than a NULL: `!priority(T, _)` reads "no priority", and comparisons never meet a NULL.
+// Times are milliseconds since the Unix epoch. `now` and `me` are supplied by the caller.
+
+.in
+.decl project(p: string, name: string, key: string)
+.decl status_def(p: string, status: string, name: string, category: string, ord: number)
+.decl task(t: string, p: string, title: string, status: string, created: number)
+.decl priority(t: string, n: number)
+.decl assignee(t: string, who: string)
+.decl deadline(t: string, ms: number)
+.decl desc(t: string, text: string)
+.decl tag(t: string, tag: string)
+.decl depends_on(t: string, d: string)
+.decl claim(t: string, by: string, until: number)
+.decl link(t: string, kind: string, ref: string)
+.decl external(t: string, ext: string, key: string, state: string)
+.decl meta(t: string, k: string, v: string)
+.decl board(b: string, p: string, name: string)
+.decl now(ms: number)
+.decl me(name: string)
+// Internal: the engine's sync barrier (see `taskr_query::live`).
+.decl taskr_sync_tick(n: number)
+
+// Served (and published to live queries) even though rules use them.
+.out
+.decl category_of(t: string, c: string)
+.decl done(t: string)
+.decl open(t: string)
+.decl blocked(t: string)
+.decl claimed(t: string)
+.decl ready(t: string)
+.decl blocks(d: string, t: string)
+.decl blocked_by(t: string, d: string)
+.decl taskr_synced(n: number)
+
+.rule
+// The category of a task's status. A status missing from the workflow has no category.
+category_of(T, C) :- task(T, P, _, S, _), status_def(P, S, _, C, _).
+
+// Finished: done or cancelled. A cancelled dependency no longer blocks anything.
+done(T) :- category_of(T, "done").
+done(T) :- category_of(T, "cancelled").
+
+// Not finished (todo, active, or a status the workflow doesn't know).
+open(T) :- task(T, _, _, _, _), !done(T).
+
+// Some dependency isn't done. A dependency on a task we don't have counts as not done.
+blocked(T) :- depends_on(T, D), !done(D).
+
+// A live claim: the lease hasn't run out.
+claimed(T) :- claim(T, _, U), now(N), U > N.
+
+// Free to pick up.
+ready(T) :- open(T), !blocked(T), !claimed(T).
+
+// D blocks T: T depends on D, and D isn't done.
+blocks(D, T) :- depends_on(T, D), !done(D).
+
+// T is blocked by D, directly or through a chain of unfinished dependencies.
+blocked_by(T, D) :- blocks(D, T).
+blocked_by(T, D) :- blocked_by(T, X), blocks(D, X).
+
+// The barrier: the highest tick pushed so far. An aggregate only emits once its epoch is
+// sealed, so seeing tick N here means every fact pushed before tick N has been sealed.
+taskr_synced(max(N)) :- taskr_sync_tick(N).

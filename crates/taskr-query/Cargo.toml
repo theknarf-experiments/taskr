@@ -1,0 +1,19 @@
+[package]
+name = "taskr-query"
+description = "taskr's query layer: documents as dep2 facts, standard rules, filters, batch and live engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+dep2-core.workspace = true
+dep2-plugin.workspace = true
+taskr-filter.workspace = true
+taskr-filter-datalog.workspace = true
+taskr-model.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

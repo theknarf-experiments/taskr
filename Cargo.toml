@@ -11,16 +11,29 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
+# Filter-shorthand parser and its error reports: the lines dep2's own `syntax` crate uses.
+# Without `stacker` (the filter grammar doesn't recurse), so taskr-filter alone needs no C
+# compiler for psm's assembly; dep2's `syntax` crate still enables it wherever the engine is built.
+ariadne = "0.6.0"
+chumsky = { version = "0.13.0", default-features = false, features = ["std"] }
 # Pinned exactly: the Subduction 0.21 sync stack depends on automerge =0.12.0.
 automerge = "=0.12.0"
 # 0.14 is the autosurgeon line built on automerge 0.12.
 autosurgeon = "0.14.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+# dep2, the incremental Datalog engine (FlowLog on differential dataflow): only the embedding API
+# and the plugin traits, none of the treesitter/wasmtime/duckdb plugins. Pinned by commit.
+dep2-core = { git = "https://github.com/theknarf-experiments/dep2", rev = "9f84b4a40d1e08c02dbdc91b03b8e1435939b7b0" }
+dep2-plugin = { git = "https://github.com/theknarf-experiments/dep2", rev = "9f84b4a40d1e08c02dbdc91b03b8e1435939b7b0" }
 # Randomness for new document ids. Same major as automerge's own (already in the lock file).
 getrandom = "0.4.4"
 # The checksum in `automerge:` URLs (bs58check). Same major as automerge's own.
 sha2 = "0.11.3"
 thiserror = "2.0.21"
+# The workspace's own crates.
+taskr-filter = { path = "crates/taskr-filter" }
+taskr-filter-datalog = { path = "crates/taskr-filter-datalog" }
+taskr-model = { path = "crates/taskr-model" }
 
 # The sync stack (taskr-sync). The Subduction 0.21 line: the Iroh and Veilid transports are on it,
 # so move these together (design §9.1).
@@ -48,7 +61,6 @@ iroh = "1.0"
 # API updates. [patch.crates-io] below points the core crates at the same rev.
 subduction_veilid = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f", default-features = false, features = ["server"] }
 tracing = "0.1"
-taskr-model = { path = "crates/taskr-model" }
 taskr-sync = { path = "crates/taskr-sync" }
 taskr-plan = { path = "crates/taskr-plan", default-features = false }
 
@@ -91,3 +103,10 @@ clingo-sys = { path = "vendor/clingo-sys" }
 subduction_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
 subduction_crypto = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
 sedimentree_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
+
+# Dependencies are compiled optimized once and then cached, so a dev build of the query engine
+# (timely, differential dataflow, dep2's planner) runs close to release speed while our own
+# crates stay at opt-level 0 for quick rebuilds. It also keeps chumsky's deep combinator chains
+# within the default thread stack.
+[profile.dev.package."*"]
+opt-level = 3
