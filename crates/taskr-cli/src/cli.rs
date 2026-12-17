@@ -1,0 +1,294 @@
+//! The command line, as clap parses it.
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Parser)]
+#[command(name = "taskr", version, about)]
+pub struct Cli {
+    /// URL of the project document to work in (`automerge:…`).
+    #[arg(short, long, global = true, env = "TASKR_PROJECT", value_name = "URL")]
+    pub project: Option<String>,
+
+    /// Print exactly one JSON value (errors included) instead of human-readable output.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Who you are in task history (default: `name` from the config, else $USER).
+    #[arg(long = "as", global = true, env = "TASKR_AS", value_name = "NAME")]
+    pub actor: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Create, list and show projects.
+    #[command(subcommand)]
+    Project(ProjectCommand),
+    /// Add a task to the project.
+    Add(AddArgs),
+    /// List tasks (default: open tasks, by priority).
+    List {
+        /// Filter expression (arrives with the query engine).
+        filter: Vec<String>,
+    },
+    /// Show a task in full.
+    Show {
+        /// Task id (`TSK-4fq2`, `4fq2` or an `automerge:` URL).
+        id: String,
+    },
+    /// Change a task's fields.
+    Edit(EditArgs),
+    /// Move a task to a status of the workflow.
+    Status {
+        /// Task id.
+        id: String,
+        /// Status id (see `taskr workflow list`).
+        status: String,
+    },
+    /// Move a task to the workflow's first `active` status.
+    Start {
+        /// Task id.
+        id: String,
+    },
+    /// Move a task to the workflow's first `done` status.
+    Done(DoneArgs),
+    /// Move a task to the workflow's first `cancelled` status.
+    Cancel {
+        /// Task id.
+        id: String,
+    },
+    /// Add or remove dependencies between tasks.
+    #[command(subcommand)]
+    Dep(DepCommand),
+    /// Link a task to a commit, PR, URL or file.
+    Link(LinkArgs),
+    /// Show and change the project's workflow (its statuses).
+    #[command(subcommand)]
+    Workflow(WorkflowCommand),
+    /// Create, list and show boards.
+    #[command(subcommand)]
+    Board(BoardCommand),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProjectCommand {
+    /// Create a project and print its URL.
+    New {
+        /// The project's name.
+        name: String,
+        /// Prefix for short task ids, e.g. `TSK` (default: from the name).
+        #[arg(long)]
+        key: Option<String>,
+    },
+    /// List the projects in the local store.
+    List,
+    /// Show the current project.
+    Show,
+}
+
+#[derive(Debug, Args)]
+pub struct AddArgs {
+    /// The task's title.
+    pub title: String,
+    /// Description.
+    #[arg(short, long = "description", value_name = "TEXT")]
+    pub description: Option<String>,
+    /// A tag (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    pub tags: Vec<String>,
+    /// A task this one depends on (repeatable).
+    #[arg(long = "dep", value_name = "ID")]
+    pub deps: Vec<String>,
+    /// Initial status (default: the workflow's first `todo` status).
+    #[arg(long)]
+    pub status: Option<String>,
+    /// Priority: higher is more important.
+    #[arg(long, allow_negative_numbers = true)]
+    pub priority: Option<i64>,
+    /// Due date: YYYY-MM-DD (local midnight) or RFC 3339.
+    #[arg(long, value_name = "DATE")]
+    pub due: Option<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct EditArgs {
+    /// Task id.
+    pub id: String,
+    /// New title.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// New description.
+    #[arg(short, long = "description", value_name = "TEXT")]
+    pub description: Option<String>,
+    /// `+tag` or `tag` adds a tag, `-tag` removes it (repeatable).
+    #[arg(long = "tag", value_name = "±TAG", allow_hyphen_values = true)]
+    pub tags: Vec<String>,
+    /// Assign the task.
+    #[arg(long, value_name = "NAME", conflicts_with = "unassign")]
+    pub assignee: Option<String>,
+    /// Clear the assignee.
+    #[arg(long)]
+    pub unassign: bool,
+    /// Set the priority.
+    #[arg(
+        long,
+        allow_negative_numbers = true,
+        conflicts_with = "no_priority",
+        value_name = "N"
+    )]
+    pub priority: Option<i64>,
+    /// Clear the priority.
+    #[arg(long)]
+    pub no_priority: bool,
+    /// Set the due date: YYYY-MM-DD (local midnight) or RFC 3339.
+    #[arg(long, value_name = "DATE", conflicts_with = "no_due")]
+    pub due: Option<String>,
+    /// Clear the due date.
+    #[arg(long)]
+    pub no_due: bool,
+    /// Set a meta value `key=value` (repeatable).
+    #[arg(long = "meta", value_name = "KEY=VALUE")]
+    pub meta: Vec<String>,
+    /// Remove a meta value (repeatable).
+    #[arg(long = "unset-meta", value_name = "KEY")]
+    pub unset_meta: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct DoneArgs {
+    /// Task id.
+    pub id: String,
+    /// Link the commit that finished it.
+    #[arg(long, value_name = "SHA")]
+    pub commit: Option<String>,
+    /// Link the pull request that finished it.
+    #[arg(long, value_name = "REF")]
+    pub pr: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DepCommand {
+    /// Make a task depend on another.
+    Add {
+        /// The task that waits.
+        id: String,
+        /// The task it waits for.
+        dep: String,
+    },
+    /// Remove a dependency.
+    Rm {
+        /// The task that waits.
+        id: String,
+        /// The task it no longer waits for.
+        dep: String,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(group = clap::ArgGroup::new("target").required(true).multiple(false))]
+pub struct LinkArgs {
+    /// Task id.
+    pub id: String,
+    /// A commit hash.
+    #[arg(long, group = "target", value_name = "SHA")]
+    pub commit: Option<String>,
+    /// A pull request reference or URL.
+    #[arg(long, group = "target", value_name = "REF")]
+    pub pr: Option<String>,
+    /// A URL.
+    #[arg(long, group = "target", value_name = "URL")]
+    pub url: Option<String>,
+    /// A file path.
+    #[arg(long, group = "target", value_name = "PATH")]
+    pub file: Option<String>,
+    /// A note on the link.
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum Category {
+    Todo,
+    Active,
+    Done,
+    Cancelled,
+}
+
+impl From<Category> for taskr_model::StatusCategory {
+    fn from(c: Category) -> Self {
+        match c {
+            Category::Todo => Self::Todo,
+            Category::Active => Self::Active,
+            Category::Done => Self::Done,
+            Category::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkflowCommand {
+    /// List the statuses in order.
+    List,
+    /// Add a status (at the end unless --after or --first).
+    Add {
+        /// Status id: a lowercase slug, stored in tasks.
+        id: String,
+        /// Display name.
+        #[arg(long)]
+        name: String,
+        /// What the status means.
+        #[arg(long, value_enum)]
+        category: Category,
+        /// Put it right after this status.
+        #[arg(long, value_name = "ID", conflicts_with = "first")]
+        after: Option<String>,
+        /// Put it before every other status.
+        #[arg(long)]
+        first: bool,
+    },
+    /// Remove a status no task is in.
+    Rm {
+        /// Status id.
+        id: String,
+    },
+    /// Rename a status (its id stays).
+    Rename {
+        /// Status id.
+        id: String,
+        /// New display name.
+        name: String,
+    },
+    /// Move a status within the workflow.
+    #[command(group = clap::ArgGroup::new("to").required(true).multiple(false))]
+    Move {
+        /// Status id.
+        id: String,
+        /// Right after this status.
+        #[arg(long, group = "to", value_name = "ID")]
+        after: Option<String>,
+        /// First.
+        #[arg(long, group = "to")]
+        first: bool,
+        /// Last.
+        #[arg(long, group = "to")]
+        last: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BoardCommand {
+    /// Create an empty board.
+    New {
+        /// The board's name.
+        name: String,
+    },
+    /// List the project's boards.
+    List,
+    /// Show a board.
+    Show {
+        /// Board name or `automerge:` URL.
+        board: String,
+    },
+}

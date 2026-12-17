@@ -41,6 +41,17 @@ tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "io-std"] }
 tracing = "0.1"
 taskr-model = { path = "crates/taskr-model" }
+taskr-sync = { path = "crates/taskr-sync" }
+
+# The CLI (taskr-cli).
+assert_cmd = "2.2.2"
+dirs = "7.0.0"
+# Dates for `--due` and display; pure Rust, reads the system time zone itself.
+jiff = "1.1.1"
+predicates = "3.1.4"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+toml = "1.2.3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

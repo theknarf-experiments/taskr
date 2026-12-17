@@ -13,6 +13,18 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+dirs.workspace = true
+jiff.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+taskr-model.workspace = true
+taskr-sync.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+predicates.workspace = true
+tempfile.workspace = true
