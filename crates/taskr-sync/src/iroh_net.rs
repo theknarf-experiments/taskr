@@ -118,6 +118,18 @@ impl Repo {
         self.iroh_address().ok_or(Error::NotStarted("iroh"))
     }
 
+    /// Our Iroh address, `iroh:<endpoint-id>`, whether or not the endpoint runs: derived from
+    /// the endpoint key in the store (made now if the store has none yet), so it is the address
+    /// [`Repo::start_iroh`] will listen on.
+    pub fn iroh_id(&self) -> Result<IrohAddr, Error> {
+        let key = load_or_create_seed(&self.dir().join(IROH_KEY_FILE))?;
+        Ok(IrohAddr {
+            endpoint_id: *SecretKey::from_bytes(&key).public().as_bytes(),
+            direct: Vec::new(),
+            relays: Vec::new(),
+        })
+    }
+
     /// Our Iroh address, `iroh:<endpoint-id>` (stable across restarts), while the endpoint
     /// runs. Peers find us by it through address lookup, so only with [`IrohRelay::Default`].
     pub fn iroh_address(&self) -> Option<IrohAddr> {

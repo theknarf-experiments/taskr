@@ -5129,16 +5129,21 @@ version = "0.1.0"
 dependencies = [
  "assert_cmd",
  "clap",
+ "crossbeam-channel",
  "dirs",
  "jiff",
  "predicates",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "taskr-model",
  "taskr-plan",
  "taskr-sync",
  "tempfile",
+ "tokio",
  "toml",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

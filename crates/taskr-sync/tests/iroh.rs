@@ -21,7 +21,12 @@ fn loopback(port: u16) -> IrohOptions {
 fn iroh_repo() -> (TempDir, Repo, IrohAddr) {
     let dir = tempfile::tempdir().unwrap();
     let repo = Repo::open(dir.path()).unwrap();
+    let derived = repo.iroh_id().unwrap();
     let id_only = repo.start_iroh(loopback(0)).unwrap();
+    assert_eq!(
+        derived, id_only,
+        "the id derived from the stored key is the endpoint's"
+    );
     let full = repo.iroh_full_address().unwrap();
     assert_eq!(full.id_only(), id_only);
     assert!(!full.direct.is_empty(), "{full}");

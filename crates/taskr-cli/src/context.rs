@@ -1,6 +1,7 @@
 //! What every command works with: the open store, who is acting, and the selected project.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
@@ -16,7 +17,10 @@ const LOCK_WAIT: Duration = Duration::from_millis(750);
 
 #[derive(Debug)]
 pub struct Ctx {
-    pub repo: Repo,
+    pub repo: Arc<Repo>,
+    pub config: Config,
+    /// Set when the command runs inside `taskr serve` (relayed from another invocation).
+    pub server: Option<Arc<crate::serve::ServerInfo>>,
     /// The name recorded as `by` in task history.
     pub actor: String,
     /// `--project` / `TASKR_PROJECT`, unparsed.
@@ -29,10 +33,28 @@ impl Ctx {
         let actor = config::actor(actor_flag, &config);
         let repo = Repo::open_wait(config::data_dir()?, LOCK_WAIT)?;
         Ok(Self {
-            repo,
+            repo: Arc::new(repo),
             actor,
+            config,
+            server: None,
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
         })
+    }
+
+    /// A command relayed to `taskr serve`: the server's store and config, the client's project
+    /// and (already resolved) name.
+    pub fn relayed(
+        server: Arc<crate::serve::ServerInfo>,
+        project_arg: Option<String>,
+        actor: String,
+    ) -> Self {
+        Self {
+            repo: server.repo.clone(),
+            config: server.config.clone(),
+            actor,
+            server: Some(server),
+            project_arg: project_arg.filter(|p| !p.trim().is_empty()),
+        }
     }
 
     /// Every project in the local store, by name.

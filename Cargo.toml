@@ -61,6 +61,8 @@ iroh = "1.0"
 # API updates. [patch.crates-io] below points the core crates at the same rev.
 subduction_veilid = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f", default-features = false, features = ["server"] }
 tracing = "0.1"
+# `taskr serve` logs (filtered by TASKR_LOG).
+tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt", "ansi"] }
 taskr-sync = { path = "crates/taskr-sync" }
 taskr-plan = { path = "crates/taskr-plan", default-features = false }
 

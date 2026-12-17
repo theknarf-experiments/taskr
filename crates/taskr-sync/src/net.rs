@@ -89,9 +89,11 @@ impl Shared {
             PeerAddr::Veilid(_) => Err(Error::Unsupported(
                 "this build has no Veilid transport (feature `veilid`)".to_owned(),
             )),
-            PeerAddr::Ssh(_) | PeerAddr::Unix(_) | PeerAddr::Ws(_) => Err(Error::Unsupported(
-                format!("{addr} is dialled by its own transport code, not by address"),
-            )),
+            PeerAddr::Ssh(_) | PeerAddr::Unix(_) | PeerAddr::Tcp(_) | PeerAddr::Ws(_) => {
+                Err(Error::Unsupported(format!(
+                    "{addr} is dialled by its own transport code, not by address"
+                )))
+            }
         }
     }
 

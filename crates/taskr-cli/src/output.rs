@@ -41,6 +41,16 @@ pub fn init_color() {
     );
 }
 
+/// Whether output is colored (what [`init_color`] decided, or [`set_color`]).
+pub fn color_enabled() -> bool {
+    COLOR.load(Ordering::Relaxed)
+}
+
+/// Colors on or off: `taskr serve` renders a relayed command as the client's terminal wants.
+pub fn set_color(on: bool) {
+    COLOR.store(on, Ordering::Relaxed);
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum Style {
     Plain,

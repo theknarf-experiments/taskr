@@ -8,6 +8,7 @@
 //! | `veilid:<route-blob>` | Veilid, by a raw private route blob (stale after the peer's route changes) |
 //! | `ssh://[user@]host[:port]/path` | `ssh host taskr serve --stdio` (dialled elsewhere) |
 //! | `unix:/path/to/socket` | a local `taskr serve` (dialled elsewhere) |
+//! | `tcp:<ip:port>` | `taskr serve --listen tcp:…`, plain TCP (dialled elsewhere) |
 //! | `ws://…`, `wss://…` | WebSocket (dialled elsewhere) |
 //!
 //! Parsing does not depend on which transports are compiled in, so a config file reads the same
@@ -40,6 +41,9 @@ pub enum PeerAddr {
     Ssh(String),
     /// `unix:<path>`.
     Unix(PathBuf),
+    /// `tcp:<ip:port>`: plain TCP. The Subduction handshake authenticates the peer, but nothing
+    /// encrypts the traffic, so it is for loopback, LANs and tunnels.
+    Tcp(SocketAddr),
     /// `ws://…` or `wss://…`: the whole URL.
     Ws(String),
 }
@@ -101,6 +105,12 @@ impl FromStr for PeerAddr {
             }
             return Ok(Self::Unix(PathBuf::from(rest)));
         }
+        if let Some(rest) = s.strip_prefix("tcp:") {
+            let addr = rest
+                .parse::<SocketAddr>()
+                .map_err(|_| invalid(s, "expected tcp:<ip:port>"))?;
+            return Ok(Self::Tcp(addr));
+        }
         if let Some(rest) = s.strip_prefix("ws://").or_else(|| s.strip_prefix("wss://")) {
             if rest.is_empty() {
                 return Err(invalid(s, "missing host"));
@@ -109,7 +119,7 @@ impl FromStr for PeerAddr {
         }
         Err(invalid(
             s,
-            "unknown scheme (expected iroh:, veilid:, ssh://, unix:, ws:// or wss://)",
+            "unknown scheme (expected iroh:, veilid:, ssh://, unix:, tcp:, ws:// or wss://)",
         ))
     }
 }
@@ -165,6 +175,7 @@ impl fmt::Display for PeerAddr {
             Self::Veilid(a) => write!(f, "{a}"),
             Self::Ssh(url) | Self::Ws(url) => f.write_str(url),
             Self::Unix(path) => write!(f, "unix:{}", path.display()),
+            Self::Tcp(addr) => write!(f, "tcp:{addr}"),
         }
     }
 }
@@ -278,6 +289,8 @@ mod tests {
             PeerAddr::Unix("/run/user/1000/taskr.sock".into())
         );
         assert!(matches!(round_trip("ws://localhost:8080"), PeerAddr::Ws(_)));
+        assert!(matches!(round_trip("tcp:127.0.0.1:4000"), PeerAddr::Tcp(_)));
+        assert!(matches!(round_trip("tcp:[::1]:4000"), PeerAddr::Tcp(_)));
         assert!(matches!(
             round_trip("wss://hub.example/sync"),
             PeerAddr::Ws(_)
@@ -289,7 +302,8 @@ mod tests {
             "ssh:///path",
             "unix:",
             "ws://",
-            "tcp:1.2.3.4:5",
+            "tcp:1.2.3.4",
+            "tcp:localhost:5",
         ] {
             let err = bad.parse::<PeerAddr>().unwrap_err();
             assert!(err.to_string().contains("invalid peer address"), "{err}");

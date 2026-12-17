@@ -72,6 +72,94 @@ pub enum Command {
     Board(BoardCommand),
     /// Propose when to work on each open task with an estimate, and show deadlines at risk.
     Plan(PlanArgs),
+    /// Run the sync server: own the store, keep peers connected, sync followed projects.
+    Serve(ServeArgs),
+    /// Show who you are: your name, peer id and addresses.
+    Whoami,
+    /// Add, list and remove the peers this machine syncs with.
+    #[command(subcommand)]
+    Peer(PeerCommand),
+    /// Sync every local project with the given peers (default: all configured peers).
+    Sync(SyncArgs),
+    /// Fetch a project (and its tasks and boards) from a peer.
+    Clone(CloneArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Speak the sync protocol over stdin and stdout (for `ssh host taskr serve --stdio`).
+    /// Exits when the connection closes; Iroh and Veilid stay off unless asked for.
+    #[arg(long)]
+    pub stdio: bool,
+    /// Also accept sync connections here: `unix:<path>` or `tcp:<ip:port>` (repeatable).
+    #[arg(long, value_name = "ADDR")]
+    pub listen: Vec<String>,
+    /// Listen on Iroh (default: on, or `serve.iroh` in the config).
+    #[arg(long, overrides_with = "no_iroh")]
+    pub iroh: bool,
+    /// Don't start Iroh.
+    #[arg(long, overrides_with = "iroh")]
+    pub no_iroh: bool,
+    /// Run a Veilid node (default: on, or `serve.veilid` in the config).
+    #[arg(long, overrides_with = "no_veilid")]
+    pub veilid: bool,
+    /// Don't start Veilid.
+    #[arg(long, overrides_with = "veilid")]
+    pub no_veilid: bool,
+    /// How Iroh reaches peers (default: `iroh.relay` in the config, else `default`).
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub iroh_relay: Option<crate::config::IrohRelayMode>,
+    /// The UDP socket Iroh binds, `ip:port` (default: `iroh.bind`, else any).
+    #[arg(long, value_name = "ADDR")]
+    pub iroh_bind: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PeerCommand {
+    /// Add a peer.
+    Add {
+        /// A name for the peer.
+        name: String,
+        /// Its address: `iroh:<id>[@ip:port,…]`, `veilid:VLD0:…`, `ssh://[user@]host[:port][/data-dir]`,
+        /// `unix:<path>` or `tcp:<ip:port>`.
+        address: String,
+        /// The peer's key (its peer id, see `taskr whoami`). Without it, the key seen on the first
+        /// connection is recorded and expected from then on.
+        #[arg(long, value_name = "PEER_ID")]
+        expect: Option<String>,
+        /// Replace a peer of the same name.
+        #[arg(long)]
+        force: bool,
+    },
+    /// List the peers.
+    List,
+    /// Remove a peer.
+    #[command(alias = "rm")]
+    Remove {
+        /// The peer's name.
+        name: String,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct SyncArgs {
+    /// Peer names or addresses (default: every configured peer).
+    pub peers: Vec<String>,
+    /// Give up on a peer after this many seconds.
+    #[arg(long, value_name = "SECS", default_value_t = 60)]
+    pub timeout: u64,
+}
+
+#[derive(Debug, Args)]
+pub struct CloneArgs {
+    /// The project's URL (`automerge:…`).
+    pub url: String,
+    /// The peer to fetch it from: a configured peer's name or an address.
+    #[arg(long, value_name = "PEER")]
+    pub from: String,
+    /// Give up after this many seconds.
+    #[arg(long, value_name = "SECS", default_value_t = 120)]
+    pub timeout: u64,
 }
 
 #[derive(Debug, Subcommand)]

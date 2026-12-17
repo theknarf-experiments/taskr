@@ -1,6 +1,7 @@
 //! One module per command group; each command returns a [`Report`].
 
 mod board;
+pub mod net;
 mod plan;
 mod project;
 mod task;
@@ -28,6 +29,11 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
         Command::Workflow(cmd) => workflow::run(ctx, cmd),
         Command::Board(cmd) => board::run(ctx, cmd),
         Command::Plan(args) => plan::plan(ctx, args),
+        Command::Whoami => net::whoami(ctx),
+        Command::Peer(cmd) => net::peer(cmd),
+        Command::Sync(args) => net::sync(ctx, args),
+        Command::Clone(args) => net::clone(ctx, args),
+        Command::Serve(_) => Err(crate::serve::already_serving()),
     }
 }
 

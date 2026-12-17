@@ -1,7 +1,12 @@
 //! `taskr`: a Taskwarrior-inspired task and backlog CLI over Automerge documents.
 //!
 //! Exit codes: 0 ok, 1 user error, 2 usage error, 3 store locked or unreadable. With `--json`,
-//! every invocation prints exactly one JSON value, errors included.
+//! every invocation prints exactly one JSON value, errors included (`taskr serve` prints one
+//! JSON value per line, as things happen).
+//!
+//! While `taskr serve` runs it owns the store, and every other invocation runs its command in
+//! the server through the store's socket ([`relay`]). Logs go to stderr, filtered by
+//! `TASKR_LOG` (`warn` by default for `serve`, off otherwise).
 
 mod cli;
 mod commands;
@@ -9,18 +14,21 @@ mod config;
 mod context;
 mod dates;
 mod error;
+mod net;
 mod output;
+mod relay;
 mod select;
+mod serve;
 
-use std::io::Write;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser};
 
-use crate::cli::Cli;
+use crate::cli::{Cli, Command};
 use crate::context::Ctx;
 use crate::error::{CliError, Result};
 use crate::output::{Report, Style, paint};
+use crate::relay::{CommandRequest, Outcome};
 
 fn main() -> ExitCode {
     output::init_color();
@@ -28,43 +36,99 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => return usage_error(e),
     };
+    ExitCode::from(run(cli))
+}
+
+fn run(cli: Cli) -> u8 {
     let json = cli.json;
-    match run(cli) {
-        Ok(None) => ExitCode::SUCCESS,
-        Ok(Some(report)) => {
-            print_report(&report, json);
-            ExitCode::SUCCESS
+    match cli.command {
+        None => {
+            // No subcommand: show what taskr can do, like `git` does.
+            let _ = Cli::command().print_long_help();
+            0
         }
-        Err(e) => {
-            if json {
-                println!("{}", e.to_json());
-            } else {
-                eprintln!("{} {}", paint("error:", Style::Category(None)), e.message);
-            }
-            ExitCode::from(e.exit)
+        Some(Command::Serve(_)) => serve::main(cli),
+        // Peers live in the config, not the store: no need to open it (or relay).
+        Some(Command::Peer(cmd)) => render(commands::net::peer(cmd).map(Some), json).print(),
+        Some(_) => {
+            serve::init_tracing("off");
+            with_store(cli).print()
         }
     }
 }
 
-fn run(cli: Cli) -> Result<Option<Report>> {
-    let Some(command) = cli.command else {
-        // No subcommand: show what taskr can do, like `git` does.
-        Cli::command().print_long_help()?;
-        return Ok(None);
+/// Runs a command that needs the store: in the running `taskr serve` if there is one, else
+/// with the store opened here.
+fn with_store(cli: Cli) -> Outcome {
+    let json = cli.json;
+    let data_dir = match config::data_dir() {
+        Ok(dir) => dir,
+        Err(e) => return render(Err(e), json),
     };
-    let ctx = Ctx::open(cli.project, cli.actor.as_deref())?;
-    commands::run(&ctx, command).map(Some)
+    if let Some(stream) = relay::connect(&data_dir) {
+        return relay_to(stream, &cli);
+    }
+    match Ctx::open(cli.project.clone(), cli.actor.as_deref()) {
+        Ok(ctx) => {
+            let command = cli.command.expect("a command");
+            render(commands::run(&ctx, command).map(Some), json)
+        }
+        // A server may have started meanwhile.
+        Err(e) if e.kind == "store_locked" => match relay::connect(&data_dir) {
+            Some(stream) => relay_to(stream, &cli),
+            None => render(Err(e), json),
+        },
+        Err(e) => render(Err(e), json),
+    }
 }
 
-fn print_report(report: &Report, json: bool) {
-    let mut out = std::io::stdout().lock();
-    let text = if json {
-        report.json.to_string()
-    } else {
-        report.human.clone()
-    };
-    // A closed pipe (`taskr list | head`) is not an error worth reporting.
-    let _ = writeln!(out, "{text}");
+fn relay_to(stream: std::os::unix::net::UnixStream, cli: &Cli) -> Outcome {
+    let json = cli.json;
+    let request = config::Config::load().map(|config| CommandRequest {
+        version: relay::VERSION,
+        argv: std::env::args_os()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect(),
+        project: cli.project.clone(),
+        actor: config::actor(cli.actor.as_deref(), &config),
+        cwd: std::env::current_dir().ok(),
+        color: output::color_enabled(),
+    });
+    match request.and_then(|r| relay::forward(stream, r)) {
+        Ok(outcome) => outcome,
+        Err(e) => render(Err(e), json),
+    }
+}
+
+/// What a command prints: its report, or its error (as JSON on stdout with `--json`).
+pub(crate) fn render(result: Result<Option<Report>>, json: bool) -> Outcome {
+    match result {
+        Ok(None) => Outcome::default(),
+        Ok(Some(report)) => {
+            let text = if json {
+                report.json.to_string()
+            } else {
+                report.human
+            };
+            Outcome {
+                stdout: format!("{text}\n"),
+                ..Outcome::default()
+            }
+        }
+        Err(e) => {
+            let mut outcome = Outcome {
+                exit: e.exit,
+                ..Outcome::default()
+            };
+            if json {
+                outcome.stdout = format!("{}\n", e.to_json());
+            } else {
+                outcome.stderr =
+                    format!("{} {}\n", paint("error:", Style::Category(None)), e.message);
+            }
+            outcome
+        }
+    }
 }
 
 /// Clap's error, as JSON when `--json` is on the command line; help and version print as usual.

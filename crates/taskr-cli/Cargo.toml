@@ -12,22 +12,33 @@ name = "taskr"
 path = "src/main.rs"
 
 [features]
-default = ["plan"]
+default = ["plan", "iroh", "veilid"]
 # `taskr plan`: links clingo (C++, built with the CMake and Ninja pinned in mise.toml). Without it
 # (`--no-default-features`) everything else, estimates and pins included, builds with only Rust,
 # and `taskr plan` reports that planning isn't available.
 plan = ["dep:taskr-plan", "taskr-plan/clingo"]
+# Sync over Iroh (QUIC, NAT traversal through relays): `iroh:` peers, and `taskr serve` listens
+# on it.
+iroh = ["taskr-sync/iroh"]
+# Sync over Veilid (private routes; veilid-core is MPL-2.0): `veilid:` peers, and `taskr serve`
+# runs a Veilid node. Pure Rust, but a long build.
+veilid = ["taskr-sync/veilid"]
 
 [dependencies]
 clap.workspace = true
+crossbeam-channel.workspace = true
 dirs.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 taskr-model.workspace = true
 taskr-plan = { workspace = true, optional = true }
 taskr-sync.workspace = true
 toml.workspace = true
+tokio = { workspace = true, features = ["net", "process", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
