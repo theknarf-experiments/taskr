@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use autosurgeon::{Hydrate, Reconcile};
 
-use crate::{SCHEMA_VERSION, Timestamp};
+use crate::{DocUrl, Error, SCHEMA_VERSION, Timestamp};
 
 /// A project: its identity, its workflow, and which tasks, boards and external trackers belong
 /// to it.
@@ -15,12 +15,25 @@ pub struct Project {
     /// The statuses a task moves through, in display order.
     pub workflow: Vec<Status>,
     /// The project's tasks, keyed by task document URL.
-    pub tasks: BTreeMap<String, TaskEntry>,
+    #[autosurgeon(with = "autosurgeon::map_with_parseable_keys")]
+    pub tasks: BTreeMap<DocUrl, TaskEntry>,
     /// The project's boards, keyed by board document URL.
-    pub boards: BTreeMap<String, BoardEntry>,
+    #[autosurgeon(with = "autosurgeon::map_with_parseable_keys")]
+    pub boards: BTreeMap<DocUrl, BoardEntry>,
     /// External trackers (issue trackers etc.) the project syncs with, keyed by an id local to
     /// the project.
     pub externals: BTreeMap<String, External>,
+}
+
+/// Where to put a status in the workflow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position<'a> {
+    /// Before every other status.
+    First,
+    /// After every other status.
+    Last,
+    /// Right after the status with this id.
+    After(&'a str),
 }
 
 impl Project {
@@ -44,6 +57,157 @@ impl Project {
             Status::new("doing", "Doing", StatusCategory::Active),
             Status::new("done", "Done", StatusCategory::Done),
         ]
+    }
+
+    // --- Workflow -------------------------------------------------------------------------
+
+    /// The status with id `id`.
+    pub fn status(&self, id: &str) -> Option<&Status> {
+        self.workflow.iter().find(|s| s.id == id)
+    }
+
+    /// The statuses in `category`, in workflow order.
+    pub fn statuses_in(&self, category: StatusCategory) -> impl Iterator<Item = &Status> {
+        self.workflow.iter().filter(move |s| s.category == category)
+    }
+
+    /// Check the workflow: at least one status, every id a valid slug ([`validate_status_id`]),
+    /// no id twice. Two peers that concurrently add a status with the same id can produce a
+    /// duplicate after merging, so check documents that came from sync.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.workflow.is_empty() {
+            return Err(Error::EmptyWorkflow);
+        }
+        for (i, status) in self.workflow.iter().enumerate() {
+            validate_status_id(&status.id)?;
+            if self.workflow[..i].iter().any(|s| s.id == status.id) {
+                return Err(Error::DuplicateStatus(status.id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add `status` at `at`. Its id must be a valid slug that isn't in use yet.
+    pub fn add_status(&mut self, status: Status, at: Position<'_>) -> Result<(), Error> {
+        validate_status_id(&status.id)?;
+        if self.status(&status.id).is_some() {
+            return Err(Error::DuplicateStatus(status.id));
+        }
+        if status.name.trim().is_empty() {
+            return Err(Error::Empty("status name"));
+        }
+        let index = self.insertion_index(at)?;
+        self.workflow.insert(index, status);
+        Ok(())
+    }
+
+    /// Remove the status `id`.
+    ///
+    /// The last `done` status can't be removed: completing a task (`taskr done`) and deciding
+    /// whether a dependency is satisfied both need one. Since that status always remains, the
+    /// workflow is never empty either. Tasks still in the removed status keep its id; moving
+    /// them elsewhere first is the caller's job (the project doesn't see task documents).
+    pub fn remove_status(&mut self, id: &str) -> Result<Status, Error> {
+        let index = self.index_of(id)?;
+        let category = self.workflow[index].category;
+        if category == StatusCategory::Done && self.statuses_in(category).count() == 1 {
+            return Err(Error::LastStatus {
+                id: id.to_owned(),
+                category,
+            });
+        }
+        Ok(self.workflow.remove(index))
+    }
+
+    /// Give the status `id` a new display name. Its id, which tasks store, stays the same.
+    pub fn rename_status(&mut self, id: &str, name: impl Into<String>) -> Result<(), Error> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(Error::Empty("status name"));
+        }
+        let index = self.index_of(id)?;
+        self.workflow[index].name = name;
+        Ok(())
+    }
+
+    /// Move the status `id` to `to`.
+    pub fn move_status(&mut self, id: &str, to: Position<'_>) -> Result<(), Error> {
+        let index = self.index_of(id)?;
+        if to == Position::After(id) {
+            return Ok(()); // Right after itself is where it already is.
+        }
+        // Check the target before taking the status out, so a bad target changes nothing.
+        if let Position::After(other) = to {
+            self.index_of(other)?;
+        }
+        let status = self.workflow.remove(index);
+        let target = self.insertion_index(to)?;
+        self.workflow.insert(target, status);
+        Ok(())
+    }
+
+    fn index_of(&self, id: &str) -> Result<usize, Error> {
+        self.workflow
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| Error::UnknownStatus(id.to_owned()))
+    }
+
+    fn insertion_index(&self, at: Position<'_>) -> Result<usize, Error> {
+        Ok(match at {
+            Position::First => 0,
+            Position::Last => self.workflow.len(),
+            Position::After(id) => self.index_of(id)? + 1,
+        })
+    }
+
+    // --- Membership -----------------------------------------------------------------------
+
+    /// Add the task `url`, added at `at`. Returns `false` (and keeps the original entry) if it
+    /// was already there: adding is idempotent.
+    pub fn add_task(&mut self, url: DocUrl, at: Timestamp) -> bool {
+        if self.tasks.contains_key(&url) {
+            return false;
+        }
+        self.tasks.insert(url, TaskEntry { added_at: at });
+        true
+    }
+
+    /// Remove the task `url` from the project. Returns whether it was there.
+    pub fn remove_task(&mut self, url: DocUrl) -> bool {
+        self.tasks.remove(&url).is_some()
+    }
+
+    /// Add the board `url` named `name`, or rename it if it is already there.
+    pub fn add_board(&mut self, url: DocUrl, name: impl Into<String>) -> Result<(), Error> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(Error::Empty("board name"));
+        }
+        self.boards.insert(url, BoardEntry { name });
+        Ok(())
+    }
+
+    /// Remove the board `url` from the project. Returns whether it was there.
+    pub fn remove_board(&mut self, url: DocUrl) -> bool {
+        self.boards.remove(&url).is_some()
+    }
+}
+
+/// Status ids are stored in tasks and typed in filters (`status:in-review`), so they are slugs:
+/// non-empty, lowercase ASCII letters, digits, `-` and `_`, starting with a letter or digit.
+pub fn validate_status_id(id: &str) -> Result<(), Error> {
+    let valid = id
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(Error::InvalidStatusId(id.to_owned()))
     }
 }
 

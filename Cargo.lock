@@ -498,6 +498,8 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "autosurgeon",
+ "getrandom",
+ "sha2",
  "thiserror",
 ]
 

@@ -16,6 +16,10 @@ automerge = "=0.12.0"
 # 0.14 is the autosurgeon line built on automerge 0.12.
 autosurgeon = "0.14.0"
 clap = { version = "4.6.10", features = ["derive", "env"] }
+# Randomness for new document ids. Same major as automerge's own (already in the lock file).
+getrandom = "0.4.4"
+# The checksum in `automerge:` URLs (bs58check). Same major as automerge's own.
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 
 [workspace.lints.rust]

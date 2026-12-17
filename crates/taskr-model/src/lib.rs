@@ -8,61 +8,46 @@
 //! - [`Task`]: one task or backlog item.
 //! - [`Board`]: a saved view over a project's tasks.
 //!
-//! Documents refer to each other by document URL (a plain string here; resolving URLs is the sync
-//! layer's job). Membership sets are maps keyed by URL or id rather than lists, so two offline
-//! peers that each add an entry merge to both entries instead of a list-order conflict.
+//! Documents refer to each other by [`DocUrl`], the `automerge:` URL automerge-repo would give
+//! them (resolving URLs to documents is the sync layer's job). Sets are maps keyed by URL or id
+//! rather than lists: two offline peers that each add an entry merge to both entries, removing is
+//! deleting a key, and adding twice is harmless.
 //!
-//! [`Document`] gives every type the same thin `load`/`save`/`new_doc` wrappers over
-//! [`autosurgeon::hydrate`] and [`autosurgeon::reconcile`].
+//! The structs carry pure, validated domain operations (workflow edits, status changes with
+//! history, claims, …) that take the acting user and the time as arguments, so they are
+//! deterministic. Apply them through [`Document::edit`], which loads, changes and saves in one
+//! step; see [`document`] for why. Short ids (`TSK-4fq2`) live in [`short_id`].
+//!
+//! Querying (ready, blocked, filters) is not here: it lives in the Datalog crate.
+//!
+//! # Schema evolution
+//!
+//! Every document has `schema: 1`. A field added after documents exist must hydrate from a
+//! document that lacks it, so it gets `#[autosurgeon(missing = "Default::default")]` (even an
+//! `Option`: autosurgeon reads a missing key as an error, not as `None`).
 
 mod board;
+pub mod document;
+mod error;
 mod project;
+pub mod short_id;
 mod task;
+mod text;
 mod timestamp;
+mod url;
 
-use automerge::AutoCommit;
-use autosurgeon::{Hydrate, Reconcile};
-
-pub use board::{Board, Component, Lane};
-pub use project::{BoardEntry, External, Project, Status, StatusCategory, TaskEntry};
-pub use task::{Claim, ExternalLink, ExternalState, HistoryEntry, Link, LinkKind, Priority, Task};
+pub use board::{Board, Component, Lane, Source};
+pub use document::Document;
+pub use error::Error;
+pub use project::{
+    BoardEntry, External, Position, Project, Status, StatusCategory, TaskEntry, validate_status_id,
+};
+pub use task::{
+    Claim, ExternalLink, ExternalState, HistoryEntry, Link, LinkKind, Task, check_dependency,
+};
+pub use text::CollabText;
 pub use timestamp::Timestamp;
+pub use url::{DocUrl, SCHEME, UrlError};
 
 /// The schema version every document type writes in its `schema` field.
 pub const SCHEMA_VERSION: u32 = 1;
-
-/// Errors from loading or saving a document.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    /// The document's contents do not match the Rust type.
-    #[error("failed to read document: {0}")]
-    Hydrate(#[from] autosurgeon::HydrateError),
-    /// Writing the Rust value into the document failed.
-    #[error("failed to write document: {0}")]
-    Reconcile(#[from] autosurgeon::ReconcileError),
-}
-
-/// A taskr document type: a struct stored at the root of its own Automerge document.
-pub trait Document: Reconcile + Hydrate {
-    /// Read the whole document into `Self`.
-    fn load(doc: &AutoCommit) -> Result<Self, Error> {
-        Ok(autosurgeon::hydrate(doc)?)
-    }
-
-    /// Write `self` into the document, as a minimal diff against what it already holds.
-    fn save(&self, doc: &mut AutoCommit) -> Result<(), Error> {
-        autosurgeon::reconcile(doc, self)?;
-        Ok(())
-    }
-
-    /// A fresh document holding `self`.
-    fn new_doc(&self) -> Result<AutoCommit, Error> {
-        let mut doc = AutoCommit::new();
-        self.save(&mut doc)?;
-        Ok(doc)
-    }
-}
-
-impl Document for Project {}
-impl Document for Task {}
-impl Document for Board {}
