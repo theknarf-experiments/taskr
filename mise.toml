@@ -13,6 +13,9 @@ ninja = "1.12.1"
 # CMake builds (clingo-sys's build.rs via the `cmake` crate) use the pinned ninja, not the host's
 # make.
 CMAKE_GENERATOR = "Ninja"
+# Git dependencies (dep2, the Subduction fork) are fetched with the git CLI, so machines that
+# rewrite GitHub URLs to ssh (`url.insteadOf`) authenticate through their ssh-agent.
+CARGO_NET_GIT_FETCH_WITH_CLI = "true"
 
 [tasks.hooks]
 description = "Use the repo's .hooks folder for git hooks"
