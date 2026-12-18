@@ -418,6 +418,8 @@ mod tests {
             taskr_model::Position::Last,
         )
         .unwrap();
+        // A custom cancelled status in place of the default one.
+        p.remove_status("cancelled").unwrap();
         p.add_status(
             taskr_model::Status::new("wontfix", "Won't fix", StatusCategory::Cancelled),
             taskr_model::Position::Last,
@@ -460,11 +462,11 @@ mod tests {
         );
         // No cancelled status in the workflow: done.
         assert_eq!(
-            map_issue(
-                &issue("closed", Some("not_planned"), &[]),
-                &cfg,
-                &Project::new("Q", "Q")
-            )
+            map_issue(&issue("closed", Some("not_planned"), &[]), &cfg, &{
+                let mut q = Project::new("Q", "Q");
+                q.remove_status("cancelled").unwrap();
+                q
+            })
             .status,
             "done"
         );

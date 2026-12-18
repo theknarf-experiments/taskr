@@ -260,17 +260,7 @@ mod tests {
     use taskr_model::{DocUrl, ExternalLink};
 
     fn project() -> Project {
-        let mut p = Project::new("P", "P");
-        p.add_status(
-            taskr_model::Status::new(
-                "cancelled",
-                "Cancelled",
-                taskr_model::StatusCategory::Cancelled,
-            ),
-            taskr_model::Position::Last,
-        )
-        .unwrap();
-        p
+        Project::new("P", "P")
     }
 
     fn values(title: &str, tags: &[&str]) -> Values {

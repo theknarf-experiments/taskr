@@ -50,7 +50,7 @@ fn project_round_trips() {
 }
 
 #[test]
-fn default_workflow_covers_todo_active_done() {
+fn default_workflow_covers_every_category() {
     let categories: Vec<_> = Project::default_workflow()
         .into_iter()
         .map(|s| (s.id, s.category))
@@ -61,6 +61,7 @@ fn default_workflow_covers_todo_active_done() {
             ("todo".to_string(), StatusCategory::Todo),
             ("doing".to_string(), StatusCategory::Active),
             ("done".to_string(), StatusCategory::Done),
+            ("cancelled".to_string(), StatusCategory::Cancelled),
         ]
     );
 }

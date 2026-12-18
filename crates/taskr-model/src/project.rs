@@ -72,12 +72,13 @@ impl Project {
         Ok(true)
     }
 
-    /// `todo` (Todo), `doing` (Active), `done` (Done).
+    /// `todo` (Todo), `doing` (Active), `done` (Done), `cancelled` (Cancelled).
     pub fn default_workflow() -> Vec<Status> {
         vec![
             Status::new("todo", "Todo", StatusCategory::Todo),
             Status::new("doing", "Doing", StatusCategory::Active),
             Status::new("done", "Done", StatusCategory::Done),
+            Status::new("cancelled", "Cancelled", StatusCategory::Cancelled),
         ]
     }
 

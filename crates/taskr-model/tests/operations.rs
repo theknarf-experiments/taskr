@@ -31,7 +31,11 @@ fn looks_up_statuses() {
         .map(|s| s.id.as_str())
         .collect();
     assert_eq!(done, ["done"]);
-    assert_eq!(project.statuses_in(StatusCategory::Cancelled).count(), 0);
+    let cancelled: Vec<_> = project
+        .statuses_in(StatusCategory::Cancelled)
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(cancelled, ["cancelled"]);
     project.validate().unwrap();
 }
 
@@ -56,7 +60,15 @@ fn adds_statuses_at_a_position() {
         .unwrap();
     assert_eq!(
         ids(&project),
-        ["backlog", "todo", "doing", "review", "done", "wont_do"]
+        [
+            "backlog",
+            "todo",
+            "doing",
+            "review",
+            "done",
+            "cancelled",
+            "wont_do"
+        ]
     );
     project.validate().unwrap();
 }
@@ -115,7 +127,7 @@ fn removes_statuses_but_keeps_the_last_done_one() {
         )
         .unwrap();
     project.remove_status("done").unwrap();
-    assert_eq!(ids(&project), ["shipped"]);
+    assert_eq!(ids(&project), ["cancelled", "shipped"]);
 }
 
 #[test]
@@ -133,17 +145,17 @@ fn renames_and_moves_statuses() {
     ));
 
     project.move_status("done", Position::First).unwrap();
-    assert_eq!(ids(&project), ["done", "todo", "doing"]);
+    assert_eq!(ids(&project), ["done", "todo", "doing", "cancelled"]);
     project
         .move_status("done", Position::After("todo"))
         .unwrap();
-    assert_eq!(ids(&project), ["todo", "done", "doing"]);
+    assert_eq!(ids(&project), ["todo", "done", "doing", "cancelled"]);
     project.move_status("todo", Position::Last).unwrap();
-    assert_eq!(ids(&project), ["done", "doing", "todo"]);
+    assert_eq!(ids(&project), ["done", "doing", "cancelled", "todo"]);
     project
         .move_status("todo", Position::After("todo"))
         .unwrap();
-    assert_eq!(ids(&project), ["done", "doing", "todo"]);
+    assert_eq!(ids(&project), ["done", "doing", "cancelled", "todo"]);
 
     assert!(matches!(
         project.move_status("todo", Position::After("nope")),
@@ -153,7 +165,7 @@ fn renames_and_moves_statuses() {
         project.move_status("nope", Position::First),
         Err(Error::UnknownStatus(_))
     ));
-    assert_eq!(ids(&project), ["done", "doing", "todo"]);
+    assert_eq!(ids(&project), ["done", "doing", "cancelled", "todo"]);
 }
 
 #[test]

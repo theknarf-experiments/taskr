@@ -73,12 +73,6 @@ fn setup(mock: &MockGithub, f: impl FnOnce(&mut GithubConfig)) -> Store {
             Position::After("doing"),
         )
         .unwrap();
-    project
-        .add_status(
-            Status::new("cancelled", "Cancelled", StatusCategory::Cancelled),
-            Position::Last,
-        )
-        .unwrap();
     let mut cfg = GithubConfig::new(REPO).unwrap();
     cfg.api_url = Some(mock.url());
     f(&mut cfg);

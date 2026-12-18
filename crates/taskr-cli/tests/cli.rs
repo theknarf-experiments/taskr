@@ -234,11 +234,15 @@ fn task_lifecycle() {
     assert_eq!(d["links"][0]["kind"], "commit");
     assert_eq!(d["links"][0]["reference"], "abc123");
     assert_eq!(d["links"][1]["kind"], "pr");
-    let e = env.err(&p, &["cancel", &c_id], 1);
-    assert_eq!(e["kind"], "no_status_in_category");
+    let x = env.ok(&p, &["add", "Drop me"]);
+    let x_id = x["id"].as_str().unwrap().to_owned();
+    assert_eq!(env.ok(&p, &["cancel", &x_id])["status"], "cancelled");
     let e = env.err(&p, &["status", &c_id, "review"], 1);
     assert_eq!(e["kind"], "unknown_status");
-    assert_eq!(e["valid"], serde_json::json!(["todo", "doing", "done"]));
+    assert_eq!(
+        e["valid"],
+        serde_json::json!(["todo", "doing", "done", "cancelled"])
+    );
     assert_eq!(ids(&env.ok(&p, &["list"])), [b_id.clone(), c_id.clone()]);
 
     // Links.
@@ -294,7 +298,16 @@ fn workflow_commands() {
             "doing",
         ],
     );
+    assert_eq!(
+        statuses(&w),
+        ["todo", "doing", "review", "done", "cancelled"]
+    );
+    // Without a cancelled status, cancel has nowhere to go.
+    let w = env.ok(&p, &["workflow", "rm", "cancelled"]);
     assert_eq!(statuses(&w), ["todo", "doing", "review", "done"]);
+    let t = env.ok(&p, &["add", "Nowhere to go"]);
+    let e = env.err(&p, &["cancel", t["id"].as_str().unwrap()], 1);
+    assert_eq!(e["kind"], "no_status_in_category");
     let w = env.ok(
         &p,
         &[
