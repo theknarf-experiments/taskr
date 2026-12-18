@@ -16,7 +16,7 @@ publish = false
 # compiler for psm's assembly; dep2's `syntax` crate still enables it wherever the engine is built.
 ariadne = "0.6.0"
 chumsky = { version = "0.13.0", default-features = false, features = ["std"] }
-# Pinned exactly: the Subduction 0.21 sync stack depends on automerge =0.12.0.
+# Pinned exactly: taskr-model and taskr-sync must agree on the automerge they read and write.
 automerge = "=0.12.0"
 # 0.14 is the autosurgeon line built on automerge 0.12.
 autosurgeon = "0.14.0"
@@ -36,12 +36,12 @@ taskr-filter-datalog = { path = "crates/taskr-filter-datalog" }
 taskr-model = { path = "crates/taskr-model" }
 taskr-query = { path = "crates/taskr-query" }
 
-# The sync stack (taskr-sync). The Subduction 0.21 line: the Iroh and Veilid transports are on it,
+# The sync stack (taskr-sync). The Subduction 0.22 line: the Iroh and Veilid transports are on it,
 # so move these together (design §9.1).
-subduction_core = { version = "0.21.0", features = ["system_time"] }
-subduction_crypto = "0.12.0"
-sedimentree_core = { version = "0.17.0", features = ["std"] }
-sedimentree_fs_storage = "0.15.0"
+subduction_core = { version = "0.22.0", features = ["system_time"] }
+subduction_crypto = "0.13.0"
+sedimentree_core = { version = "0.18.0", features = ["std"] }
+sedimentree_fs_storage = "0.16.0"
 future_form = "0.3"
 async-channel = "2"
 # Not used directly: sedimentree_core hashes with BLAKE3, whose build script otherwise compiles
@@ -54,13 +54,12 @@ hex = "0.4"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "io-std"] }
 # Transports (taskr-sync features `iroh` and `veilid`).
-subduction_iroh = "0.13.0"
+subduction_iroh = "0.14.0"
 iroh = "1.0"
-# The fork's `veilid-transport` branch at its last commit on the subduction_core 0.21 line
-# (60ea317, "bound dead-route recovery so peers redial after restarts"). The branch head
-# (45582b0) merges upstream main and moves to 0.22; its subduction_veilid differs only in `rand`
-# API updates. [patch.crates-io] below points the core crates at the same rev.
-subduction_veilid = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f", default-features = false, features = ["server"] }
+# The fork's `veilid-transport` branch head (45582b0, "Merge upstream/main into
+# veilid-transport"), on the subduction_core 0.22 line. [patch.crates-io] below points the core
+# crates at the same rev.
+subduction_veilid = { git = "https://github.com/TheKnarf/subduction", rev = "45582b04a4a94dc7a9977d07267e4dde02dfa8bf", default-features = false, features = ["server"] }
 tracing = "0.1"
 # `taskr serve` logs (filtered by TASKR_LOG).
 tracing-subscriber = { version = "0.3.24", default-features = false, features = ["env-filter", "fmt", "ansi"] }
@@ -104,12 +103,13 @@ clingo-sys = { path = "vendor/clingo-sys" }
 
 # A git dependency builds its workspace siblings from git, so without this subduction_veilid
 # would bring a second subduction_core (and sedimentree_core, subduction_crypto) whose types do
-# not match ours. These are the fork's copies at the same rev: identical to the crates.io
-# releases except one subduction_core fix (c5bde74: don't forward requests to peers who are
-# denied access). Check with `cargo tree -d`: no subduction_* or sedimentree_* duplicates.
-subduction_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
-subduction_crypto = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
-sedimentree_core = { git = "https://github.com/TheKnarf/subduction", rev = "60ea317962cfd0fa3259e8d5061fcf8ec4224f7f" }
+# not match ours. These are the fork's copies at the same rev: upstream main a few commits past
+# the 0.22.0 / 0.13.0 / 0.18.0 releases (subduction_core renames `stored` to `watch` and reports
+# peer states as snapshots there). Check with `cargo tree -d`: no subduction_* or sedimentree_*
+# duplicates.
+subduction_core = { git = "https://github.com/TheKnarf/subduction", rev = "45582b04a4a94dc7a9977d07267e4dde02dfa8bf" }
+subduction_crypto = { git = "https://github.com/TheKnarf/subduction", rev = "45582b04a4a94dc7a9977d07267e4dde02dfa8bf" }
+sedimentree_core = { git = "https://github.com/TheKnarf/subduction", rev = "45582b04a4a94dc7a9977d07267e4dde02dfa8bf" }
 
 # Dependencies are compiled optimized once and then cached, so a dev build of the query engine
 # (timely, differential dataflow, dep2's planner) runs close to release speed while our own

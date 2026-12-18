@@ -14,16 +14,17 @@ use sedimentree_core::{depth::CountLeadingZeroBytes, loose_commit::id::CommitId}
 use sedimentree_fs_storage::FsStorage;
 use subduction_core::{
     authenticated::Authenticated,
+    effects::config::Config,
     handler::sync::SyncHandler,
     handshake::{self, MAX_PLAUSIBLE_DRIFT, audience::Audience},
     peer::id::PeerId,
     policy::open::OpenPolicy,
     storage::traits::Storage,
-    stored::{StoredEvent, StoredItem},
     subduction::{Subduction, builder::SubductionBuilder},
     timeout::call::CallTimeout,
     timestamp::TimestampSeconds,
     transport::message::MessageTransport,
+    watch::{StoredItem, WatchEvent},
 };
 use subduction_crypto::{nonce::Nonce, signer::memory::MemorySigner};
 use taskr_model::{DocUrl, Document, Project};
@@ -41,21 +42,12 @@ use crate::{
 };
 
 pub(crate) type Conn = MessageTransport<PeerTransport>;
-type Handler =
-    SyncHandler<Sendable, FsStorage, Conn, OpenPolicy, CountLeadingZeroBytes, TokioSpawn>;
-pub(crate) type Node = Arc<
-    Subduction<
-        'static,
-        Sendable,
-        FsStorage,
-        Conn,
-        Handler,
-        OpenPolicy,
-        MemorySigner,
-        TokioTimeout,
-        TokioSpawn,
-    >,
->;
+/// The node's effects: storage, storage policy, signer, timer and spawner (and the default
+/// in-memory minimized tree store).
+type Effects = Config<FsStorage, OpenPolicy, MemorySigner, TokioTimeout, TokioSpawn>;
+type Handler = SyncHandler<Sendable, Effects, Conn, CountLeadingZeroBytes>;
+pub(crate) type Node =
+    Arc<Subduction<'static, Sendable, Effects, Conn, Handler, CountLeadingZeroBytes>>;
 
 /// The name a dial without an expected peer key addresses its handshake to, and that every
 /// taskr node answers to besides its own key.
@@ -918,7 +910,7 @@ async fn watch(shared: Weak<Shared>, open: Weak<OpenDoc>, node: Node, url: DocUr
     let mut updates = node.load_and_watch(sedimentree_id(url));
     while let Some(event) = updates.next().await {
         let item = match event {
-            Ok(StoredEvent::Item(item)) => item,
+            Ok(WatchEvent::Item(item)) => item,
             Ok(_) => continue,
             Err(e) => {
                 tracing::debug!(doc = %url, error = %e, "watch ended");
