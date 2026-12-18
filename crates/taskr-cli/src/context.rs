@@ -29,6 +29,9 @@ pub struct Ctx {
     pub now: Timestamp,
     /// `--project` / `TASKR_PROJECT`, unparsed.
     project_arg: Option<String>,
+    /// A relayed client's GitHub token variables (`TASKR_GITHUB_TOKEN`, `GH_TOKEN`,
+    /// `GITHUB_TOKEN`), looked at before this process's own. In memory only.
+    pub token_env: BTreeMap<String, String>,
 }
 
 impl Ctx {
@@ -43,6 +46,7 @@ impl Ctx {
             config,
             server: None,
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
+            token_env: BTreeMap::new(),
         })
     }
 
@@ -61,6 +65,7 @@ impl Ctx {
             now: clock().unwrap_or_else(|_| Timestamp::now()),
             server: None,
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
+            token_env: BTreeMap::new(),
         }
     }
 
@@ -70,6 +75,7 @@ impl Ctx {
         server: Arc<crate::serve::ServerInfo>,
         project_arg: Option<String>,
         actor: String,
+        token_env: BTreeMap<String, String>,
     ) -> Self {
         Self {
             repo: server.repo.clone(),
@@ -78,7 +84,17 @@ impl Ctx {
             now: clock().unwrap_or_else(|_| Timestamp::now()),
             server: Some(server),
             project_arg: project_arg.filter(|p| !p.trim().is_empty()),
+            token_env,
         }
+    }
+
+    /// A GitHub token variable: the relayed client's, else this process's.
+    pub fn token_var(&self, name: &str) -> Option<String> {
+        self.token_env
+            .get(name)
+            .cloned()
+            .or_else(|| std::env::var(name).ok())
+            .filter(|v| !v.trim().is_empty())
     }
 
     /// Every project in the local store, by name.
@@ -187,6 +203,9 @@ impl Ctx {
                 }
                 Err(CliError::user("ambiguous", message).with("candidates", list))
             }
+            Err(
+                taskr_model::Error::NotFound(input) | taskr_model::Error::InvalidShortId(input),
+            ) if input.contains('#') => self.resolve_external_key(project, &input),
             Err(taskr_model::Error::NotFound(input)) => Err(CliError::user(
                 "not_found",
                 format!(
@@ -196,6 +215,29 @@ impl Ctx {
             )),
             Err(e) => Err(e.into()),
         }
+    }
+}
+
+impl Ctx {
+    /// The task linked to the external item `key` (`owner/name#123`, design §4.5).
+    fn resolve_external_key(&self, project: &ProjectCtx, key: &str) -> Result<DocUrl> {
+        let key = key.trim();
+        for (url, task) in self.tasks(project)? {
+            if task.external.values().any(|l| {
+                l.key
+                    .as_deref()
+                    .is_some_and(|k| k.eq_ignore_ascii_case(key))
+            }) {
+                return Ok(url);
+            }
+        }
+        Err(CliError::user(
+            "not_found",
+            format!(
+                "no task in project {} matches `{key}`",
+                project.project.name
+            ),
+        ))
     }
 }
 

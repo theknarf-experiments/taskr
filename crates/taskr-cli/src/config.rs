@@ -26,6 +26,9 @@ use crate::error::{CliError, Result};
 /// [ssh]            # `ssh://` peers
 /// program = "ssh"
 /// remote_command = "taskr serve --stdio"
+///
+/// [external]       # externals (GitHub)
+/// interval = "10m" # `taskr serve` pulls every external this often (default: never)
 /// ```
 ///
 /// Unknown keys are ignored, so a config written for a newer taskr still loads. Peers live in
@@ -41,6 +44,15 @@ pub struct Config {
     pub iroh: IrohConfig,
     #[serde(default)]
     pub ssh: SshConfig,
+    #[serde(default)]
+    pub external: ExternalConfig,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+pub struct ExternalConfig {
+    /// How often `taskr serve` pulls every external (`10m`, `1h`; units s m h d w). Unset: never.
+    /// Only machines with a GitHub token should set it.
+    pub interval: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]

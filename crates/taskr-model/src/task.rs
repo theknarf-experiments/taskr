@@ -368,8 +368,11 @@ impl Task {
 
     // --- External links --------------------------------------------------------------------
 
-    /// Ask for the task to be created in the external `external` on the next sync (design §10).
+    /// Ask for the task to be created in the external `external` on the next sync.
     /// A link that already exists keeps its key, id and base.
+    ///
+    /// Kept for documents written by earlier versions: externals now create items only through
+    /// an explicit `taskr external publish` (design §10.3), so nothing sets this state any more.
     pub fn mark_external_pending_create(&mut self, external: &str) {
         self.external
             .entry(external.to_owned())
@@ -396,6 +399,33 @@ impl Task {
         link.url = url;
         link.state = ExternalState::Linked;
         link.synced_at = Some(at);
+    }
+
+    /// Append a history entry: `field` went from `from` to `to`, changed by `by` at `at`. For
+    /// changes the setters don't record themselves (e.g. an external overwriting tags).
+    pub fn record_change(
+        &mut self,
+        field: &str,
+        from: Option<String>,
+        to: Option<String>,
+        by: &str,
+        at: Timestamp,
+    ) {
+        self.record(field, from, to, by, at);
+    }
+
+    /// Replace the tags with `tags` (each normalized as in [`Task::add_tag`]). Returns whether
+    /// anything changed.
+    pub fn set_tags<'a>(&mut self, tags: impl IntoIterator<Item = &'a str>) -> Result<bool, Error> {
+        let new = tags
+            .into_iter()
+            .map(|t| normalize_tag(t).map(|t| (t, true)))
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        if new == self.tags {
+            return Ok(false);
+        }
+        self.tags = new;
+        Ok(true)
     }
 
     /// Stop syncing with `external`, keeping the link for reference.
@@ -563,6 +593,11 @@ pub struct ExternalLink {
     pub base: BTreeMap<String, String>,
     /// When the link was last synced; unset if never.
     pub synced_at: Option<Timestamp>,
+    /// Linked on purpose (`taskr external publish` or `link`) rather than imported because the
+    /// item is in the external's scope. Such a link stays linked when the item leaves the scope;
+    /// an imported one is detached.
+    #[autosurgeon(missing = "Default::default")]
+    pub explicit: bool,
 }
 
 impl ExternalLink {
@@ -575,6 +610,20 @@ impl ExternalLink {
             state: ExternalState::PendingCreate,
             base: BTreeMap::new(),
             synced_at: None,
+            explicit: false,
+        }
+    }
+
+    /// A link to the existing item `key`/`id` (at `url`), with no base yet.
+    pub fn linked(key: impl Into<String>, id: impl Into<String>, url: Option<String>) -> Self {
+        Self {
+            key: Some(key.into()),
+            id: Some(id.into()),
+            url,
+            state: ExternalState::Linked,
+            base: BTreeMap::new(),
+            synced_at: None,
+            explicit: false,
         }
     }
 }

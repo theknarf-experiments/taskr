@@ -34,6 +34,7 @@ ratatui.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+taskr-external.workspace = true
 taskr-filter.workspace = true
 taskr-model.workspace = true
 taskr-plan = { workspace = true, optional = true }
@@ -51,4 +52,6 @@ workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+# The local GitHub fake for the externals tests.
+taskr-external = { workspace = true, features = ["mock"] }
 predicates.workspace = true

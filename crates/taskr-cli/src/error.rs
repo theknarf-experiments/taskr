@@ -119,6 +119,33 @@ impl From<taskr_sync::Error> for CliError {
     }
 }
 
+impl From<taskr_external::Error> for CliError {
+    fn from(e: taskr_external::Error) -> Self {
+        use taskr_external::Error as X;
+        match e {
+            X::Model(m) => m.into(),
+            X::Store(s) => s.into(),
+            X::Io(e) => e.into(),
+            X::RateLimited(limit) => {
+                let message = limit.to_string();
+                let mut err = Self::user("rate_limited", message);
+                if let Some(secs) = limit.retry_after {
+                    err = err.with("retry_after", secs);
+                }
+                if let Some(reset) = limit.reset {
+                    err = err.with("reset", reset);
+                }
+                err
+            }
+            X::Http { status, .. } | X::Auth { status, .. } => {
+                let kind = e.kind();
+                Self::user(kind, e.to_string()).with("status", status)
+            }
+            other => Self::user(other.kind(), other.to_string()),
+        }
+    }
+}
+
 impl From<std::io::Error> for CliError {
     fn from(e: std::io::Error) -> Self {
         Self::store("io", e.to_string())

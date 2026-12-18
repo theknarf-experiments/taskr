@@ -35,6 +35,14 @@ taskr-filter = { path = "crates/taskr-filter" }
 taskr-filter-datalog = { path = "crates/taskr-filter-datalog" }
 taskr-model = { path = "crates/taskr-model" }
 taskr-query = { path = "crates/taskr-query" }
+taskr-external = { path = "crates/taskr-external" }
+
+# Externals (taskr-external): a blocking HTTP client for GitHub's REST API. rustls on ring (already
+# in the tree through iroh) with webpki roots: no OpenSSL, no system libraries. ureq's own
+# `rustls` feature now means aws-lc-rs (a C/CMake build), so ureq gets rustls without a provider
+# and taskr-external hands it ring's.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 
 # The sync stack (taskr-sync). The Subduction 0.22 line: the Iroh and Veilid transports are on it,
 # so move these together (design §9.1).

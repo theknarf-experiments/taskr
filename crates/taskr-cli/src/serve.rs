@@ -8,6 +8,8 @@
 //!   [`Repo::keep_peer`] and redials stream peers (`ssh://`, `unix:`, `tcp:`) itself;
 //! - the syncer: follows every local project, and syncs everything when a peer connects and
 //!   every `serve.sync_interval` seconds;
+//! - with `[external] interval` in the config, the external puller: pulls every project's
+//!   externals (GitHub, read only) at that interval;
 //! - with `--stdio`, the connection over stdin/stdout (its end ends the server).
 //!
 //! The main thread waits for SIGINT or SIGTERM, then stops the threads, removes the sockets and
@@ -184,6 +186,16 @@ fn choose(on: bool, off: bool, configured: Option<bool>, default: bool) -> bool 
 
 fn run(args: ServeArgs, json: bool, data_dir: &Path) -> Result<()> {
     let config = Config::load()?;
+    // `[external] interval`: checked before anything starts.
+    let external_interval = match &config.external.interval {
+        Some(text) => Some(commands::claim::parse_duration(text).map_err(|e| {
+            CliError::user(
+                "config",
+                format!("invalid [external] interval in the config: {}", e.message),
+            )
+        })?),
+        None => None,
+    };
     let repo = Arc::new(Repo::open_wait(data_dir, LOCK_WAIT)?);
     let socket = relay::socket_path(data_dir);
     let (stop_tx, stop_rx) = watch::channel(false);
@@ -273,6 +285,10 @@ fn run(args: ServeArgs, json: bool, data_dir: &Path) -> Result<()> {
         let info = info.clone();
         let events = repo.subscribe();
         threads.push(std::thread::spawn(move || sync_loop(&info, &events)));
+    }
+    if let Some(every) = external_interval {
+        let info = info.clone();
+        threads.push(std::thread::spawn(move || external_loop(&info, every)));
     }
     if veilid_on {
         let info = info.clone();
@@ -607,7 +623,12 @@ fn run_relayed(info: &Arc<ServerInfo>, request: CommandRequest) -> Outcome {
     };
     let _one_at_a_time = info.commands.lock().unwrap_or_else(|e| e.into_inner());
     output::set_color(request.color);
-    let ctx = Ctx::relayed(info.clone(), request.project, request.actor);
+    let ctx = Ctx::relayed(
+        info.clone(),
+        request.project,
+        request.actor,
+        request.token_env,
+    );
     let outcome = crate::render(commands::run(&ctx, command).map(Some), json);
     output::set_color(false);
     drop(ctx);
@@ -777,6 +798,78 @@ fn keep_stream_peer(
             }
         });
         delay = (delay * 2).min(MAX);
+    }
+}
+
+// --- Externals ---------------------------------------------------------------------------
+
+/// Pulls every external of every local project, now and then every `every` (design §10.2:
+/// only when this machine's config asks for it). Reads GitHub only; a failure is reported and
+/// retried next time.
+fn external_loop(info: &ServerInfo, every: Duration) {
+    // Let the endpoints settle first.
+    if info.sleep(Duration::from_secs(1)) {
+        return;
+    }
+    loop {
+        let projects: Vec<DocUrl> = info
+            .repo
+            .list()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&url| {
+                info.repo
+                    .get::<Project>(url)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|p| {
+                        p.externals
+                            .values()
+                            .any(|e| e.kind == taskr_external::GITHUB)
+                    })
+            })
+            .collect();
+        for project in projects {
+            if info.stopped() {
+                return;
+            }
+            let now = taskr_model::Timestamp::now();
+            match commands::external::pull_project(&info.repo, project, None, false, now, |var| {
+                std::env::var(var).ok()
+            }) {
+                Ok(reports) => {
+                    for r in reports {
+                        info.emit(
+                            json!({
+                                "event": "external_sync",
+                                "project": project.to_string(),
+                                "external": r.external,
+                                "repo": r.repo,
+                                "created": r.created,
+                                "updated": r.updated,
+                                "detached": r.detached,
+                                "unchanged": r.unchanged,
+                                "not_modified": r.not_modified,
+                            }),
+                            &format!("taskr serve: {}", commands::external::report_line(&r)),
+                        );
+                    }
+                }
+                Err(e) => info.emit(
+                    json!({
+                        "event": "external_error",
+                        "project": project.to_string(),
+                        "kind": e.kind,
+                        "message": e.message,
+                    }),
+                    &format!("taskr serve: pulling externals failed: {}", e.message),
+                ),
+            }
+        }
+        info.follow_projects();
+        if info.sleep(every) {
+            return;
+        }
     }
 }
 

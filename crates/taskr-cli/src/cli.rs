@@ -130,6 +130,161 @@ pub enum Command {
     Sync(SyncArgs),
     /// Fetch a project (and its tasks and boards) from a peer.
     Clone(CloneArgs),
+    /// Mirror an issue tracker (GitHub) into the project, one way, and write to it on request.
+    #[command(subcommand, long_about = EXTERNAL_HELP)]
+    External(ExternalCommand),
+}
+
+const EXTERNAL_HELP: &str = "\
+Mirror an issue tracker (GitHub) into the project.
+
+Sync is one way: `taskr external sync` (and `taskr serve`, when the config sets
+`[external] interval`) only reads GitHub and updates local tasks. Nothing automatic ever writes
+to GitHub: `publish`, `push` and `comment` are the only commands that do, each prints what it
+changes, and `--dry-run` shows it without doing it.
+
+A field edited locally stays as it is until it changes on GitHub; then GitHub's value wins and
+the local one stays in the task's history. `taskr external status` lists such local edits,
+`taskr external diff` compares a task with its issue, `taskr external push` sends local values.
+
+The token comes from TASKR_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN, else from the GitHub CLI
+(`gh auth token`); it is never stored.";
+
+#[derive(Debug, Subcommand)]
+pub enum ExternalCommand {
+    /// Connect the project to a GitHub repository's issues.
+    Add(ExternalAddArgs),
+    /// List the project's externals.
+    List,
+    /// Show an external's settings and how many tasks it mirrors.
+    Show {
+        /// The external's name.
+        name: String,
+    },
+    /// Disconnect an external; its tasks stay, their links detached.
+    #[command(alias = "rm")]
+    Remove {
+        /// The external's name.
+        name: String,
+    },
+    /// Pull issues into the project (reads GitHub only).
+    Sync {
+        /// Only this external (default: all of the project's).
+        name: Option<String>,
+        /// List the whole scope instead of what changed since the last pull, and check linked
+        /// issues that left it.
+        #[arg(long)]
+        full: bool,
+    },
+    /// Linked tasks and which fields differ locally from the last pull (no network).
+    Status {
+        /// Only this task.
+        id: Option<String>,
+    },
+    /// Compare a task with its issue, field by field (reads GitHub).
+    Diff {
+        /// Task id.
+        id: String,
+        /// The external (default: the only one the task is linked to).
+        name: Option<String>,
+    },
+    /// Send a task's local values to its issue (writes to GitHub).
+    Push {
+        /// Task id.
+        id: String,
+        /// The external (default: the only one the task is linked to).
+        name: Option<String>,
+        /// Only these fields: title, description, status, tags, assignee (default: every field
+        /// that differs).
+        #[arg(long = "field", value_name = "FIELD", value_delimiter = ',')]
+        fields: Vec<String>,
+        /// Show what would change without changing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Create an issue from a local task and link them (writes to GitHub).
+    Publish {
+        /// Task id.
+        id: String,
+        /// The external to publish to.
+        #[arg(long, value_name = "NAME")]
+        to: String,
+        /// Also send the tags (and the status label) as labels.
+        #[arg(long)]
+        labels: bool,
+        /// Show what would happen without doing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Link a task to an existing issue and pull its values (reads GitHub).
+    Link {
+        /// Task id.
+        id: String,
+        /// `<external>:owner/name#123`.
+        #[arg(value_name = "NAME:OWNER/REPO#N")]
+        issue: String,
+        /// Show what would change without changing it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Stop mirroring a task (it stays; the link is kept, detached).
+    Unlink {
+        /// Task id.
+        id: String,
+        /// The external.
+        name: String,
+    },
+    /// Comment on a task's issue (writes to GitHub).
+    Comment {
+        /// Task id.
+        id: String,
+        /// `[<external>] <text>`: the external (default: the only one the task is linked to),
+        /// then the comment.
+        #[arg(value_name = "[NAME] TEXT", num_args = 1..=2, required = true)]
+        args: Vec<String>,
+        /// Show the comment without posting it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ExternalKind {
+    /// GitHub issues (github.com or GitHub Enterprise).
+    Github,
+}
+
+#[derive(Debug, Args)]
+pub struct ExternalAddArgs {
+    /// A name for the external, e.g. `gh`.
+    pub name: String,
+    /// What it is.
+    #[arg(value_enum)]
+    pub kind: ExternalKind,
+    /// The repository, `owner/name`.
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub repo: String,
+    /// GitHub Enterprise host (default: github.com).
+    #[arg(long)]
+    pub host: Option<String>,
+    /// Extra search qualifiers selecting the issues, e.g. 'label:backend milestone:v2'.
+    #[arg(long)]
+    pub query: Option<String>,
+    /// Also import closed issues.
+    #[arg(long)]
+    pub include_closed: bool,
+    /// Also import pull requests.
+    #[arg(long)]
+    pub include_prs: bool,
+    /// An open issue with this label gets this status: 'label=status' (repeatable).
+    #[arg(long = "status-label", value_name = "LABEL=STATUS")]
+    pub status_labels: Vec<String>,
+    /// The API's base URL, when it isn't https://api.github.com or https://<host>/api/v3.
+    #[arg(long, value_name = "URL")]
+    pub api_url: Option<String>,
+    /// Replace an external of the same name.
+    #[arg(long)]
+    pub force: bool,
 }
 
 const LIST_HELP: &str = "\

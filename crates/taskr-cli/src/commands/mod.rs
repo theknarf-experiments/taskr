@@ -1,7 +1,8 @@
 //! One module per command group; each command returns a [`Report`].
 
 pub(crate) mod board;
-mod claim;
+pub(crate) mod claim;
+pub(crate) mod external;
 pub mod net;
 mod plan;
 mod project;
@@ -45,6 +46,7 @@ pub fn run(ctx: &Ctx, command: Command) -> Result<Report> {
         Command::Peer(cmd) => net::peer(cmd),
         Command::Sync(args) => net::sync(ctx, args),
         Command::Clone(args) => net::clone(ctx, args),
+        Command::External(cmd) => external::run(ctx, cmd),
         Command::Serve(_) => Err(crate::serve::already_serving()),
     }
 }

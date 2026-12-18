@@ -109,6 +109,7 @@ fn task_round_trips() {
             state: ExternalState::Linked,
             base: BTreeMap::from([("title".into(), "Write the data model".into())]),
             synced_at: Some(Timestamp(3)),
+            explicit: true,
         },
     );
     task.external.insert(
@@ -120,6 +121,7 @@ fn task_round_trips() {
             state: ExternalState::PendingCreate,
             base: BTreeMap::new(),
             synced_at: None,
+            explicit: false,
         },
     );
     task.meta.insert("agent.session".into(), "42".into());
@@ -262,12 +264,13 @@ fn a_task_written_without_meta_or_deadline_loads() {
     task.external
         .insert("gh".into(), ExternalLink::pending_create());
     let mut doc = task.new_doc().unwrap();
-    // A document from before `meta`, `deadline` and `external.*.base` existed.
+    // A document from before `meta`, `deadline` and `external.*.{base,explicit}` existed.
     doc.delete(ROOT, "meta").unwrap();
     doc.delete(ROOT, "deadline").unwrap();
     let (_, external) = doc.get(ROOT, "external").unwrap().unwrap();
     let (_, gh) = doc.get(&external, "gh").unwrap().unwrap();
     doc.delete(&gh, "base").unwrap();
+    doc.delete(&gh, "explicit").unwrap();
     assert_eq!(doc.get(ROOT, "meta").unwrap(), None);
 
     let loaded = Task::load(&doc).unwrap();

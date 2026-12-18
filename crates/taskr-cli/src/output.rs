@@ -307,6 +307,23 @@ pub struct TaskDetail {
     pub estimate: Option<u32>,
     /// RFC 3339, UTC.
     pub pinned_start: Option<String>,
+    /// Links to external trackers (GitHub issues), by external name.
+    pub external: Vec<ExternalView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ExternalView {
+    pub name: String,
+    pub key: Option<String>,
+    pub url: Option<String>,
+    /// `linked`, `detached` (or `pending_create`, from older versions).
+    pub state: &'static str,
+    /// Linked on purpose (`publish`/`link`) rather than imported.
+    pub explicit: bool,
+    /// When it was last pulled, RFC 3339.
+    pub synced_at: Option<String>,
+    /// Fields edited locally since the last pull.
+    pub differs_locally: Vec<&'static str>,
 }
 
 impl TaskDetail {
@@ -374,6 +391,26 @@ impl TaskDetail {
                 .collect(),
             estimate: task.estimate,
             pinned_start: task.pinned_start.map(dates::rfc3339),
+            external: task
+                .external
+                .iter()
+                .map(|(name, link)| ExternalView {
+                    name: name.clone(),
+                    key: link.key.clone(),
+                    url: link.url.clone(),
+                    state: crate::commands::external::state_str(link.state),
+                    explicit: link.explicit,
+                    synced_at: link.synced_at.map(dates::rfc3339),
+                    differs_locally: if link.state == taskr_model::ExternalState::Linked {
+                        taskr_external::mirror::differs_locally(task, &link.base)
+                            .into_iter()
+                            .map(|f| f.name())
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
+                })
+                .collect(),
         }
     }
 
@@ -461,6 +498,30 @@ impl TaskDetail {
                     .map(|n| format!("  ({n})"))
                     .unwrap_or_default();
                 let _ = writeln!(out, "    {:<6}  {}{note}", l.kind, l.reference);
+            }
+        }
+        if !self.external.is_empty() {
+            let _ = writeln!(out, "  {}", paint("external", Style::Dim));
+            for (e, link) in self.external.iter().zip(task.external.values()) {
+                let synced = link
+                    .synced_at
+                    .map(|t| format!("  synced {}", dates::human(t)))
+                    .unwrap_or_default();
+                let differs = if e.differs_locally.is_empty() {
+                    String::new()
+                } else {
+                    format!("  differs locally: {}", e.differs_locally.join(", "))
+                };
+                let _ = writeln!(
+                    out,
+                    "    {}  {}  {}{synced}{differs}",
+                    e.name,
+                    e.key.as_deref().unwrap_or("-"),
+                    e.state,
+                );
+                if let Some(url) = &e.url {
+                    let _ = writeln!(out, "      {url}");
+                }
             }
         }
         if !self.meta.is_empty() {

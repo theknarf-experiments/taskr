@@ -11,9 +11,10 @@
 //! edit is only half pushed), and `sync`, `clone` and `whoami` naturally use the server's live
 //! connections and endpoints. What the server cannot see of the client is sent along: the
 //! project (`--project`/`TASKR_PROJECT`), the acting name (already resolved from `--as`,
-//! `TASKR_AS` and the client's config), the working directory (for relative paths) and whether
-//! the client's stdout wants colors. The client's other environment (its time zone in
-//! particular) does not travel: dates are rendered in the server's.
+//! `TASKR_AS` and the client's config), the working directory (for relative paths), whether
+//! the client's stdout wants colors, and its GitHub token variables if set (for externals). The
+//! client's other environment (its time zone in particular) does not travel: dates are rendered
+//! in the server's.
 //!
 //! Every connection to a server socket (this one, and `serve --listen unix:/tcp:`) opens with
 //! one [`Hello`] frame: a 4-byte big-endian length and JSON. `Command` (accepted only on the
@@ -50,7 +51,7 @@ pub enum Hello {
     Sync,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 pub struct CommandRequest {
     pub version: u32,
     /// The whole command line, program name first.
@@ -63,6 +64,25 @@ pub struct CommandRequest {
     pub cwd: Option<PathBuf>,
     /// Whether the client's stdout wants colors.
     pub color: bool,
+    /// The client's GitHub token variables, if set (externals, design §10.1), so a token in the
+    /// client's environment works while a server runs. Over the store's private socket, held in
+    /// memory for the one command, never logged or stored.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub token_env: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for CommandRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CommandRequest")
+            .field("version", &self.version)
+            .field("argv", &self.argv)
+            .field("project", &self.project)
+            .field("actor", &self.actor)
+            .field("cwd", &self.cwd)
+            .field("color", &self.color)
+            .field("token_env", &self.token_env.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// What a command printed, and its exit code.
