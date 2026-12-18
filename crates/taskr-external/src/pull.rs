@@ -32,6 +32,23 @@ use crate::{Error, Result, derive};
 /// How often an incremental pull is replaced by a full one.
 pub const FULL_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// How far before the newest issue already pulled an incremental listing starts. GitHub's issue
+/// listing is eventually consistent: an issue updated a few seconds before a request can be
+/// missing from it while a later one is present, and a `since=` cursor at the newest issue seen
+/// would then skip it until the next full pull. Re-listing the overlap is cheap: an issue that
+/// hasn't changed since its base merges to nothing.
+pub const SINCE_OVERLAP: Duration = Duration::from_secs(10 * 60);
+
+/// The `since=` to ask for: [`SINCE_OVERLAP`] before `cursor`, the newest `updated_at` pulled.
+fn listing_since(cursor: &str) -> String {
+    match cursor.parse::<jiff::Timestamp>() {
+        Ok(t) => t
+            .checked_sub(jiff::SignedDuration::try_from(SINCE_OVERLAP).unwrap_or_default())
+            .map_or_else(|_| cursor.to_owned(), |t| t.to_string()),
+        Err(_) => cursor.to_owned(),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PullOptions {
     /// Pull the whole scope, and check linked issues that weren't listed.
@@ -145,7 +162,7 @@ pub fn sync(
         ListOptions::default()
     } else {
         ListOptions {
-            since: cache.since.clone(),
+            since: cache.since.as_deref().map(listing_since),
             all_states: true,
         }
     };
@@ -425,4 +442,19 @@ pub fn local_differences(task: &Task, name: &str) -> Vec<Field> {
         .get(name)
         .map(|link| mirror::differs_locally(task, &link.base))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incremental_listing_overlaps_the_cursor() {
+        assert_eq!(
+            listing_since("2026-12-18T11:45:51Z"),
+            "2026-12-18T11:35:51Z"
+        );
+        // Not a time: used as is.
+        assert_eq!(listing_since("garbage"), "garbage");
+    }
 }
