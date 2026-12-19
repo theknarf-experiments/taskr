@@ -1,4 +1,7 @@
-//! The explicit commands (design §10.3): diff, push, publish, link, unlink, comment.
+//! The explicit commands (design §10.3): diff, push, publish, link, unlink, comment. The generic
+//! parts (diff, link, unlink, absorbing an item after a write) work on [`Item`]s; planning and
+//! writing are GitHub's here and Jira's in [`crate::jira`], both reached through
+//! [`crate::Tracker`].
 //!
 //! Only [`push`], [`publish`] and [`comment`] write to GitHub, and the CLI calls them only from
 //! `taskr external push | publish | comment`, after printing the plan, and never with
@@ -12,12 +15,23 @@ use taskr_sync::Repo;
 use crate::config::GithubConfig;
 use crate::github::{self, Issue, label_to_tag, map_issue};
 use crate::http::Client;
+use crate::item::Item;
 use crate::mirror::{self, Field, Values, base_value};
-use crate::pull::{apply_issue, key_number};
+use crate::pull::{apply_item, key_number};
 use crate::{Error, Result};
 
-/// The task's live link to `name`, and its issue number.
+/// The task's live link to `name`, and its GitHub issue number.
 pub fn linked_issue(task: &Task, name: &str) -> Result<(ExternalLink, u64)> {
+    let link = linked(task, name)?;
+    let number =
+        link.key.as_deref().and_then(key_number).ok_or_else(|| {
+            Error::NotLinked(format!("the task's link to `{name}` has no issue key"))
+        })?;
+    Ok((link, number))
+}
+
+/// The task's live link to `name`; it has a key and an id.
+pub fn linked(task: &Task, name: &str) -> Result<ExternalLink> {
     let link = task
         .external
         .get(name)
@@ -31,11 +45,12 @@ pub fn linked_issue(task: &Task, name: &str) -> Result<(ExternalLink, u64)> {
             }
         )));
     }
-    let number =
-        link.key.as_deref().and_then(key_number).ok_or_else(|| {
-            Error::NotLinked(format!("the task's link to `{name}` has no issue key"))
-        })?;
-    Ok((link.clone(), number))
+    if link.key.is_none() {
+        return Err(Error::NotLinked(format!(
+            "the task's link to `{name}` has no issue key"
+        )));
+    }
+    Ok(link.clone())
 }
 
 /// The external a command means when the user didn't name one: the only external the task is
@@ -295,12 +310,22 @@ pub fn absorb(
     explicit: bool,
     now: Timestamp,
 ) -> Result<Vec<mirror::Change>> {
-    let values = map_issue(issue, cfg, project);
+    let item = github::item(issue, cfg, project);
+    absorb_item(repo, url, project, name, &item, explicit, now)
+}
+
+/// [`absorb`] for any service's item.
+pub fn absorb_item(
+    repo: &Repo,
+    url: DocUrl,
+    project: &Project,
+    name: &str,
+    item: &Item,
+    explicit: bool,
+    now: Timestamp,
+) -> Result<Vec<mirror::Change>> {
     let by = crate::actor(name);
-    Ok(apply_issue(
-        repo, url, project, cfg, name, issue, &values, explicit, &by, now,
-    )?
-    .unwrap_or_default())
+    Ok(apply_item(repo, url, project, name, item, explicit, &by, now)?.unwrap_or_default())
 }
 
 // --- Publish -------------------------------------------------------------------------------------
@@ -378,13 +403,22 @@ pub fn link_published(
     issue: &Issue,
     now: Timestamp,
 ) -> Result<()> {
-    let values = map_issue(issue, cfg, project);
-    let key = issue.key(cfg);
+    link_published_item(repo, url, name, &github::item(issue, cfg, project), now)
+}
+
+/// [`link_published`] for any service's item.
+pub fn link_published_item(
+    repo: &Repo,
+    url: DocUrl,
+    name: &str,
+    item: &Item,
+    now: Timestamp,
+) -> Result<()> {
     repo.edit::<Task, _>(url, |t| {
         let mut link =
-            ExternalLink::linked(key, issue.node_id.clone(), Some(issue.html_url.clone()));
+            ExternalLink::linked(item.key.clone(), item.id.clone(), Some(item.url.clone()));
         link.explicit = true;
-        link.base = values.to_base();
+        link.base = item.values.to_base();
         link.synced_at = Some(now);
         t.external.insert(name.to_owned(), link);
         Ok(())
@@ -422,15 +456,33 @@ pub fn link(
     issue: &Issue,
     now: Timestamp,
 ) -> Result<Vec<mirror::Change>> {
-    let key = issue.key(cfg);
+    link_item(
+        repo,
+        url,
+        project,
+        name,
+        &github::item(issue, cfg, project),
+        now,
+    )
+}
+
+/// [`link`] for any service's item.
+pub fn link_item(
+    repo: &Repo,
+    url: DocUrl,
+    project: &Project,
+    name: &str,
+    item: &Item,
+    now: Timestamp,
+) -> Result<Vec<mirror::Change>> {
     repo.edit::<Task, _>(url, |t| {
         let mut link =
-            ExternalLink::linked(key, issue.node_id.clone(), Some(issue.html_url.clone()));
+            ExternalLink::linked(item.key.clone(), item.id.clone(), Some(item.url.clone()));
         link.explicit = true;
         t.external.insert(name.to_owned(), link);
         Ok(())
     })?;
-    absorb(repo, url, project, cfg, name, issue, true, now)
+    absorb_item(repo, url, project, name, item, true, now)
 }
 
 /// Stops mirroring: the link is kept, detached, for reference. Returns whether it was linked.

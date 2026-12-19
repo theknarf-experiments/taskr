@@ -16,8 +16,9 @@ use taskr_model::{DocUrl, Project, StatusCategory, Timestamp};
 
 use crate::config::GithubConfig;
 use crate::http::{Client, Fetched, Pages, encode_query};
+use crate::item::{Item, Raw};
 use crate::mirror::Values;
-use crate::{Error, Result};
+use crate::{Error, Result, Service};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -188,6 +189,23 @@ pub fn map_issue(issue: &Issue, cfg: &GithubConfig, project: &Project) -> Values
     }
 }
 
+/// The issue as an [`Item`].
+pub fn item(issue: &Issue, cfg: &GithubConfig, project: &Project) -> Item {
+    Item {
+        key: issue.key(cfg),
+        id: issue.node_id.clone(),
+        url: issue.html_url.clone(),
+        created: issue.created(),
+        updated: issue.updated(),
+        updated_at: issue.updated_at.clone(),
+        open: issue.is_open(),
+        excluded: issue.is_pull_request() && !cfg.include_prs,
+        marker: issue.marker(),
+        values: map_issue(issue, cfg, project),
+        raw: Raw::Github(Box::new(issue.clone())),
+    }
+}
+
 // --- The hidden marker ---------------------------------------------------------------------------
 
 const MARKER_PREFIX: &str = "<!-- taskr:";
@@ -316,6 +334,7 @@ pub fn fetch_issue(client: &Client, cfg: &GithubConfig, number: u64) -> Result<I
     match get_issue(client, cfg, number, None)? {
         Fetched::Fresh { value, .. } => Ok(value),
         Fetched::NotModified => Err(Error::Decode {
+            service: Service::Github,
             what: issue_path(cfg, number),
             message: "304 without a conditional request".into(),
         }),

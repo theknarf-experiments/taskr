@@ -89,29 +89,57 @@ pub struct MockGithub {
     thread: Option<JoinHandle<()>>,
 }
 
+/// A mock's state: it keeps a log of the requests it got.
+pub(crate) trait Logs: Send + 'static {
+    fn record(&mut self, request: Recorded);
+}
+
+impl Logs for State {
+    fn record(&mut self, request: Recorded) {
+        self.log.push(request);
+    }
+}
+
+/// Serves `route` over `state` on a local port, one request per connection, until `stop`.
+pub(crate) fn spawn<S: Logs>(
+    state: Arc<Mutex<S>>,
+    route: fn(&mut S, &Recorded, SocketAddr) -> Answer,
+) -> (SocketAddr, Arc<AtomicBool>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock");
+    let addr = listener.local_addr().expect("mock address");
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Ok(conn) = conn {
+                    let _ = handle(conn, &state, addr, route);
+                }
+            }
+        })
+    };
+    (addr, stop, thread)
+}
+
+/// Stops a mock started with [`spawn`].
+pub(crate) fn stop(addr: SocketAddr, stop: &AtomicBool, thread: Option<JoinHandle<()>>) {
+    stop.store(true, Ordering::SeqCst);
+    let _ = TcpStream::connect(addr);
+    if let Some(t) = thread {
+        let _ = t.join();
+    }
+}
+
 impl MockGithub {
     pub fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the mock");
-        let addr = listener.local_addr().expect("mock address");
         let state = Arc::new(Mutex::new(State {
             clock: 1,
             ..State::default()
         }));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let state = state.clone();
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                for conn in listener.incoming() {
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if let Ok(conn) = conn {
-                        let _ = handle(conn, &state, addr);
-                    }
-                }
-            })
-        };
+        let (addr, stop, thread) = spawn(state.clone(), route);
         Self {
             addr,
             state,
@@ -229,11 +257,7 @@ impl MockGithub {
 
 impl Drop for MockGithub {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        let _ = TcpStream::connect(self.addr);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        stop(self.addr, &self.stop, self.thread.take());
     }
 }
 
@@ -294,18 +318,26 @@ fn issue_json(i: &MockIssue) -> Value {
     v
 }
 
-struct Answer {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 impl Answer {
-    fn json(status: u16, body: Value) -> Self {
+    pub(crate) fn json(status: u16, body: Value) -> Self {
         Self {
             status,
             headers: Vec::new(),
             body: body.to_string(),
+        }
+    }
+
+    pub(crate) fn empty(status: u16) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body: String::new(),
         }
     }
 
@@ -314,7 +346,12 @@ impl Answer {
     }
 }
 
-fn handle(conn: TcpStream, state: &Mutex<State>, addr: SocketAddr) -> std::io::Result<()> {
+fn handle<S: Logs>(
+    conn: TcpStream,
+    state: &Mutex<S>,
+    addr: SocketAddr,
+    route: fn(&mut S, &Recorded, SocketAddr) -> Answer,
+) -> std::io::Result<()> {
     let mut reader = BufReader::new(conn.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
@@ -350,7 +387,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, addr: SocketAddr) -> std::io::R
     };
     let answer = {
         let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-        s.log.push(request.clone());
+        s.record(request.clone());
         route(&mut s, &request, addr)
     };
     let mut answer = answer;
@@ -378,6 +415,8 @@ fn handle(conn: TcpStream, state: &Mutex<State>, addr: SocketAddr) -> std::io::R
     let reason = match answer.status {
         200 => "OK",
         201 => "Created",
+        204 => "No Content",
+        400 => "Bad Request",
         304 => "Not Modified",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -402,7 +441,7 @@ fn handle(conn: TcpStream, state: &Mutex<State>, addr: SocketAddr) -> std::io::R
     conn.flush()
 }
 
-fn query_params(query: &str) -> BTreeMap<String, String> {
+pub fn query_params(query: &str) -> BTreeMap<String, String> {
     query
         .split('&')
         .filter(|p| !p.is_empty())

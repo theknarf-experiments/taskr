@@ -1,11 +1,13 @@
-//! A small blocking client for GitHub's REST API, on ureq (rustls with ring, webpki roots).
+//! A small blocking client for the REST APIs of GitHub and Jira, on ureq (rustls with ring, webpki
+//! roots).
 //!
 //! Blocking on purpose: taskr's commands run on plain threads (the store's own calls block on its
 //! runtime and must not be called from inside one), and `taskr serve` runs externals on a thread
 //! of its own.
 //!
-//! It handles what every endpoint shares: the token, GitHub's media type and API version, paging
-//! through `Link: <…>; rel="next"`, conditional requests (`If-None-Match` → 304), and rate limits:
+//! It handles what every endpoint shares: the credentials (a bearer token, or Jira's basic
+//! `user:token`), GitHub's media type and API version, GitHub's paging through
+//! `Link: <…>; rel="next"`, conditional requests (`If-None-Match` → 304), and rate limits:
 //! a `Retry-After` up to [`Client::max_retry_wait`] is waited out (a few times), anything longer,
 //! and a used-up quota (`x-ratelimit-remaining: 0`), is an [`Error::RateLimited`] saying when to
 //! come back.
@@ -15,7 +17,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::auth::Token;
-use crate::{Error, RateLimit, Result};
+use crate::{Error, RateLimit, Result, Service};
 
 /// GitHub's REST API version we speak.
 pub const API_VERSION: &str = "2022-11-28";
@@ -26,11 +28,54 @@ const MAX_PAGES: usize = 100;
 /// How many times a request waits out a `Retry-After`.
 const MAX_RETRIES: usize = 3;
 
-/// A configured connection to one GitHub API.
+/// How requests authenticate.
+#[derive(Clone, Debug)]
+pub enum Auth {
+    /// `Authorization: Bearer <token>` (GitHub; Jira Data Center personal access tokens).
+    Bearer(Token),
+    /// `Authorization: Basic base64(user:token)` (Jira Cloud: email and API token).
+    Basic { user: String, token: Token },
+}
+
+impl Auth {
+    fn header(&self) -> String {
+        match self {
+            Self::Bearer(token) => format!("Bearer {}", token.secret()),
+            Self::Basic { user, token } => {
+                format!(
+                    "Basic {}",
+                    base64(format!("{user}:{}", token.secret()).as_bytes())
+                )
+            }
+        }
+    }
+}
+
+/// Standard base64, with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// A configured connection to one GitHub or Jira API.
 pub struct Client {
     agent: ureq::Agent,
     base: String,
-    token: Token,
+    service: Service,
+    auth: Auth,
     /// The longest `Retry-After` waited out before giving up with [`Error::RateLimited`].
     pub max_retry_wait: Duration,
 }
@@ -38,8 +83,9 @@ pub struct Client {
 impl std::fmt::Debug for Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Client")
+            .field("service", &self.service)
             .field("base", &self.base)
-            .field("token", &self.token)
+            .field("auth", &self.auth)
             .finish_non_exhaustive()
     }
 }
@@ -66,40 +112,64 @@ impl Response {
         next_link(self.header("link")?)
     }
 
-    /// GitHub's error `message`, else the body as text.
+    /// The service's error message (GitHub's `message` and `errors`, Jira's `errorMessages` and
+    /// `errors`), else the body as text.
     pub fn message(&self) -> String {
-        serde_json::from_slice::<serde_json::Value>(&self.body)
-            .ok()
-            .and_then(|v| {
-                let message = v.get("message")?.as_str()?.to_owned();
-                // Validation failures (422) explain themselves in `errors`.
-                let details: Vec<String> = v
-                    .get("errors")
-                    .and_then(|e| e.as_array())
-                    .map(|errors| {
-                        errors
-                            .iter()
-                            .filter_map(|e| {
-                                e.get("message")
-                                    .and_then(|m| m.as_str())
-                                    .map(str::to_owned)
-                                    .or_else(|| {
-                                        let field = e.get("field")?.as_str()?;
-                                        let code = e.get("code")?.as_str()?;
-                                        Some(format!("{field}: {code}"))
-                                    })
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some(if details.is_empty() {
-                    message
-                } else {
-                    format!("{message} ({})", details.join("; "))
+        let json = serde_json::from_slice::<serde_json::Value>(&self.body).ok();
+        if let Some(jira) = json.as_ref().and_then(jira_message) {
+            return jira;
+        }
+        json.and_then(|v| {
+            let message = v.get("message")?.as_str()?.to_owned();
+            // Validation failures (422) explain themselves in `errors`.
+            let details: Vec<String> = v
+                .get("errors")
+                .and_then(|e| e.as_array())
+                .map(|errors| {
+                    errors
+                        .iter()
+                        .filter_map(|e| {
+                            e.get("message")
+                                .and_then(|m| m.as_str())
+                                .map(str::to_owned)
+                                .or_else(|| {
+                                    let field = e.get("field")?.as_str()?;
+                                    let code = e.get("code")?.as_str()?;
+                                    Some(format!("{field}: {code}"))
+                                })
+                        })
+                        .collect()
                 })
+                .unwrap_or_default();
+            Some(if details.is_empty() {
+                message
+            } else {
+                format!("{message} ({})", details.join("; "))
             })
-            .unwrap_or_else(|| String::from_utf8_lossy(&self.body).trim().to_owned())
+        })
+        .unwrap_or_else(|| String::from_utf8_lossy(&self.body).trim().to_owned())
     }
+}
+
+/// Jira's `{"errorMessages": […], "errors": {field: message}}`, if that's what `v` is.
+fn jira_message(v: &serde_json::Value) -> Option<String> {
+    let messages = v.get("errorMessages").and_then(|m| m.as_array());
+    let errors = v.get("errors").and_then(|e| e.as_object());
+    if messages.is_none() && errors.is_none() {
+        return None;
+    }
+    let mut parts: Vec<String> = messages
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m.as_str().map(str::to_owned))
+        .collect();
+    for (field, message) in errors.into_iter().flatten() {
+        parts.push(format!(
+            "{field}: {}",
+            message.as_str().unwrap_or("invalid")
+        ));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
 }
 
 /// The `rel="next"` target of a `Link` header value.
@@ -136,8 +206,17 @@ pub struct Pages<T> {
 }
 
 impl Client {
-    /// A client for the API at `base` (e.g. `https://api.github.com`).
+    /// A client for the GitHub API at `base` (e.g. `https://api.github.com`).
     pub fn new(base: &str, token: Token) -> Self {
+        Self::with(Service::Github, base, Auth::Bearer(token))
+    }
+
+    /// A client for the Jira site at `base` (e.g. `https://acme.atlassian.net`).
+    pub fn jira(base: &str, auth: Auth) -> Self {
+        Self::with(Service::Jira, base, auth)
+    }
+
+    pub fn with(service: Service, base: &str, auth: Auth) -> Self {
         // rustls deprecates its ring provider (no post-quantum key exchange) to steer towards
         // aws-lc-rs, which needs a C toolchain and CMake; ring keeps the build pure Rust and
         // is the provider iroh already uses here.
@@ -156,7 +235,8 @@ impl Client {
         Self {
             agent: config.into(),
             base: base.trim_end_matches('/').to_owned(),
-            token,
+            service,
+            auth,
             max_retry_wait: Duration::from_secs(60),
         }
     }
@@ -164,6 +244,10 @@ impl Client {
     /// The API base URL.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    pub fn service(&self) -> Service {
+        self.service
     }
 
     /// `path` (starting with `/`) on this API, or an absolute URL as is.
@@ -187,13 +271,13 @@ impl Client {
         let mut attempt = 0;
         loop {
             let response = self.send_once(method, url, etag, body)?;
-            match rate_limit(&response) {
+            match rate_limit(self.service, &response) {
                 None => return Ok(response),
                 Some(limit) => {
                     let wait = limit.retry_after.map(Duration::from_secs);
                     match wait {
                         Some(wait) if attempt < MAX_RETRIES && wait <= self.max_retry_wait => {
-                            tracing::info!(secs = wait.as_secs(), "GitHub asked us to wait");
+                            tracing::info!(secs = wait.as_secs(), service = %self.service, "asked to wait");
                             std::thread::sleep(wait);
                             attempt += 1;
                         }
@@ -214,9 +298,16 @@ impl Client {
         let mut request = ureq::http::Request::builder()
             .method(method)
             .uri(url)
-            .header("accept", "application/vnd.github+json")
-            .header("x-github-api-version", API_VERSION)
-            .header("authorization", format!("Bearer {}", self.token.secret()));
+            .header("authorization", self.auth.header());
+        request = match self.service {
+            Service::Github => request
+                .header("accept", "application/vnd.github+json")
+                .header("x-github-api-version", API_VERSION),
+            // Without it, Jira may answer a basic-auth failure with a CAPTCHA challenge.
+            Service::Jira => request
+                .header("accept", "application/json")
+                .header("x-atlassian-token", "no-check"),
+        };
         if let Some(etag) = etag {
             request = request.header("if-none-match", etag);
         }
@@ -233,7 +324,7 @@ impl Client {
         let mut response = self
             .agent
             .run(request)
-            .map_err(|e| Error::Network(format!("{method} {url}: {e}")))?;
+            .map_err(|e| self.network(method, url, e))?;
         let status = response.status().as_u16();
         let headers = response
             .headers()
@@ -245,12 +336,19 @@ impl Client {
             .with_config()
             .limit(64 << 20)
             .read_to_vec()
-            .map_err(|e| Error::Network(format!("{method} {url}: {e}")))?;
+            .map_err(|e| self.network(method, url, e))?;
         Ok(Response {
             status,
             headers,
             body,
         })
+    }
+
+    fn network(&self, method: &str, url: &str, e: impl std::fmt::Display) -> Error {
+        Error::Network {
+            service: self.service,
+            message: format!("{method} {url}: {e}"),
+        }
     }
 
     /// `GET path` as JSON; 304 when `etag` still matches.
@@ -260,11 +358,19 @@ impl Client {
         if response.status == 304 {
             return Ok(Fetched::NotModified);
         }
-        check(&response, &url)?;
+        check(self.service, &response, &url)?;
         Ok(Fetched::Fresh {
             etag: response.header("etag").map(str::to_owned),
-            value: decode(&response, &url)?,
+            value: decode(self.service, &response, &url)?,
         })
+    }
+
+    /// `GET path` as JSON, unconditionally.
+    pub fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let url = self.url(path);
+        let response = self.send("GET", &url, None, None)?;
+        check(self.service, &response, &url)?;
+        decode(self.service, &response, &url)
     }
 
     /// Every page of the listing at `path`, following `rel="next"`. `items` picks the list out
@@ -284,16 +390,18 @@ impl Client {
             if response.status == 304 && page == 0 {
                 return Ok(Fetched::NotModified);
             }
-            check(&response, &url)?;
+            check(self.service, &response, &url)?;
             if page == 0 {
                 first_etag = response.header("etag").map(str::to_owned);
             }
-            let value: serde_json::Value = decode(&response, &url)?;
+            let value: serde_json::Value = decode(self.service, &response, &url)?;
             let list = items(value).ok_or_else(|| Error::Decode {
+                service: self.service,
                 what: url.clone(),
                 message: "no list of items".into(),
             })?;
             let page_items: Vec<T> = serde_json::from_value(list).map_err(|e| Error::Decode {
+                service: self.service,
                 what: url.clone(),
                 message: e.to_string(),
             })?;
@@ -312,6 +420,7 @@ impl Client {
             }
         }
         Err(Error::Decode {
+            service: self.service,
             what: path.to_owned(),
             message: format!("more than {MAX_PAGES} pages"),
         })
@@ -326,14 +435,21 @@ impl Client {
     ) -> Result<T> {
         let url = self.url(path);
         let response = self.send(method, &url, None, Some(body))?;
-        check(&response, &url)?;
-        decode(&response, &url)
+        check(self.service, &response, &url)?;
+        decode(self.service, &response, &url)
+    }
+
+    /// `method path` with a JSON body, for endpoints that answer with no content (Jira's 204s).
+    pub fn write_empty(&self, method: &str, path: &str, body: &serde_json::Value) -> Result<()> {
+        let url = self.url(path);
+        let response = self.send(method, &url, None, Some(body))?;
+        check(self.service, &response, &url)
     }
 }
 
 /// The rate limit `response` reports, if it is one: 429, or 403 with a used-up quota, a
 /// `Retry-After`, or the secondary limit's message.
-fn rate_limit(response: &Response) -> Option<RateLimit> {
+fn rate_limit(service: Service, response: &Response) -> Option<RateLimit> {
     if response.status != 403 && response.status != 429 {
         return None;
     }
@@ -350,26 +466,40 @@ fn rate_limit(response: &Response) -> Option<RateLimit> {
         .header("x-ratelimit-reset")
         .and_then(|v| v.trim().parse::<i64>().ok());
     Some(RateLimit {
-        secondary: secondary || (!exhausted && retry_after.is_some()),
+        service,
+        secondary: service == Service::Github
+            && (secondary || (!exhausted && retry_after.is_some())),
         retry_after,
         reset: if exhausted { reset } else { None },
     })
 }
 
 /// Turns an error status into an [`Error`].
-pub fn check(response: &Response, what: &str) -> Result<()> {
+pub fn check(service: Service, response: &Response, what: &str) -> Result<()> {
+    let hint = match service {
+        Service::Github => "check the token: `gh auth status`, or GH_TOKEN",
+        Service::Jira => {
+            "check the credentials: Jira Cloud takes your email (JIRA_USER) and an API token \
+             (JIRA_API_TOKEN), Data Center a personal access token"
+        }
+    };
     match response.status {
         200..=299 => Ok(()),
         401 | 403 => Err(Error::Auth {
+            service,
             status: response.status,
-            message: format!(
-                "{} (check the token: `gh auth status`, or GH_TOKEN)",
-                response.message()
-            ),
+            message: format!("{} ({hint})", response.message()),
         }),
-        404 => Err(Error::NotFound(what.to_owned())),
-        410 => Err(Error::Gone(what.to_owned())),
+        404 => Err(Error::NotFound {
+            service,
+            what: what.to_owned(),
+        }),
+        410 => Err(Error::Gone {
+            service,
+            what: what.to_owned(),
+        }),
         status => Err(Error::Http {
+            service,
             status,
             what: what.to_owned(),
             message: response.message(),
@@ -377,8 +507,9 @@ pub fn check(response: &Response, what: &str) -> Result<()> {
     }
 }
 
-fn decode<T: DeserializeOwned>(response: &Response, what: &str) -> Result<T> {
+fn decode<T: DeserializeOwned>(service: Service, response: &Response, what: &str) -> Result<T> {
     serde_json::from_slice(&response.body).map_err(|e| Error::Decode {
+        service,
         what: what.to_owned(),
         message: e.to_string(),
     })
@@ -411,6 +542,25 @@ mod tests {
             Some("https://api.github.com/repositories/1/issues?page=2")
         );
         assert_eq!(next_link("<x>; rel=\"prev\""), None);
+    }
+
+    #[test]
+    fn encodes_base64() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"me@x.io:tok"), "bWVAeC5pbzp0b2s=");
+    }
+
+    #[test]
+    fn reads_jira_errors() {
+        let r = Response {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"errorMessages":["Bad JQL"],"errors":{"summary":"required"}}"#.to_vec(),
+        };
+        assert_eq!(r.message(), "Bad JQL; summary: required");
     }
 
     #[test]

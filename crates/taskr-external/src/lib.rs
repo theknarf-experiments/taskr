@@ -1,28 +1,33 @@
-//! taskr's externals (design §10): issue trackers mirrored into a project, GitHub first.
+//! taskr's externals (design §10): issue trackers (GitHub issues, Jira) mirrored into a project.
 //!
 //! Two rules shape everything here:
 //!
-//! 1. **Sync is one way: external → local.** [`pull::sync`] only *reads* GitHub (every request it
-//!    makes is a `GET`) and updates local documents. Nothing in this crate writes to GitHub
-//!    except the functions in [`write`], which the CLI calls only from explicit commands
+//! 1. **Sync is one way: external → local.** [`pull::sync`] only *reads* the tracker (every
+//!    request it makes is a `GET`) and updates local documents. Nothing in this crate writes to a
+//!    tracker except [`Tracker::push`], [`Tracker::publish`] and [`Tracker::comment`] (and the
+//!    GitHub and Jira functions behind them), which the CLI calls only from explicit commands
 //!    (`taskr external publish | push | comment`), each with a dry run.
-//! 2. **Credentials never go in documents or config files.** [`auth::find_token`] borrows a token
-//!    from the environment or from the GitHub CLI (`gh auth token`); every API call is our own
-//!    REST request ([`http::Client`]).
+//! 2. **Credentials never go in documents or config files.** [`auth`] borrows them from the
+//!    environment, the GitHub CLI (`gh auth token`), `~/.netrc` or jira-cli's config; every API
+//!    call is our own REST request ([`http::Client`]).
 //!
 //! The pieces:
 //!
-//! - [`config::GithubConfig`]: what an external mirrors (repo, host, query, status labels…),
-//!   stored in the project document as `externals.<name> = {kind: "github", config: {…}}`.
+//! - [`config`]: what an external mirrors ([`GithubConfig`]: repo, query, status labels…;
+//!   [`JiraConfig`]: site, project key, JQL, status map…), stored in the project document as
+//!   `externals.<name> = {kind: "github" | "jira", config: {…}}`.
+//! - [`item::Item`]: an upstream issue as pulling sees it, whatever the service.
 //! - [`mirror`]: the mapped field values ([`mirror::Values`]) and the per-field three-way merge
 //!   against a link's `base` ([`mirror::merge`]). Pure: no I/O.
-//! - [`github`]: GitHub's issue JSON and how it maps to [`mirror::Values`]; the hidden marker.
-//! - [`derive`]: the derived document URL of an imported issue, and the deterministic first
+//! - [`github`], [`jira`]: each service's JSON, how it maps to [`mirror::Values`], its endpoints
+//!   and (Jira) its writes; [`write`](mod@write) has GitHub's writes and the generic link/unlink/diff.
+//! - [`tracker`]: [`Tracker`], one external whatever its service: list, fetch, plan and write.
+//! - [`derive`](mod@derive): the derived document URL of an imported issue, and the deterministic first
 //!   change that lets two machines import the same issue concurrently and still end with one task.
 //! - [`pull`]: `taskr external sync` against a [`taskr_sync::Repo`].
-//! - [`write`]: diff, push, publish, link, unlink and comment.
 //! - [`cache`]: the machine-local ETag and `since` cache (never in documents).
-//! - `mock` (feature `mock`, tests only): a local fake of the GitHub endpoints used.
+//! - `mock`, `mock_jira` (feature `mock`, tests only): local fakes of the GitHub and Jira
+//!   endpoints used.
 
 pub mod auth;
 pub mod cache;
@@ -30,57 +35,126 @@ pub mod config;
 pub mod derive;
 pub mod github;
 pub mod http;
+pub mod item;
+pub mod jira;
 pub mod mirror;
 pub mod pull;
+pub mod tracker;
 pub mod write;
 
 #[cfg(feature = "mock")]
 pub mod mock;
+#[cfg(feature = "mock")]
+pub mod mock_jira;
 
-pub use config::GithubConfig;
+pub use config::{ExternalConfig, GithubConfig, JiraConfig};
+pub use item::Item;
+pub use tracker::Tracker;
 
 /// The `kind` of a GitHub external in the project document.
 pub const GITHUB: &str = "github";
+/// The `kind` of a Jira external in the project document.
+pub const JIRA: &str = "jira";
 
 /// What `by` says in a task's history when an external changed a field: `external:<name>`.
 pub fn actor(external: &str) -> String {
     format!("external:{external}")
 }
 
+/// The service an external talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Service {
+    Github,
+    Jira,
+}
+
+impl Service {
+    /// The service's name for people.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub",
+            Self::Jira => "Jira",
+        }
+    }
+
+    /// The external `kind` in the project document.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Github => GITHUB,
+            Self::Jira => JIRA,
+        }
+    }
+
+    /// The service of an external `kind`, if this taskr knows it.
+    pub fn of_kind(kind: &str) -> Option<Self> {
+        match kind {
+            GITHUB => Some(Self::Github),
+            JIRA => Some(Self::Jira),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Service {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+fn no_credentials(service: Service, host: &str) -> String {
+    match service {
+        Service::Github => format!(
+            "no GitHub token for {host}: run `gh auth login --hostname {host}`, or set GH_TOKEN \
+             (or TASKR_GITHUB_TOKEN)"
+        ),
+        Service::Jira => format!(
+            "no Jira credentials for {host}: set JIRA_API_TOKEN (or TASKR_JIRA_TOKEN) and, for Jira \
+             Cloud, JIRA_USER to your account's email; or add `machine {host} login <email> \
+             password <token>` to ~/.netrc"
+        ),
+    }
+}
+
 /// Everything that can go wrong talking to an external or applying what it says.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    /// No token anywhere we look.
-    #[error(
-        "no GitHub token for {host}: run `gh auth login --hostname {host}`, or set GH_TOKEN \
-         (or TASKR_GITHUB_TOKEN)"
-    )]
-    NoToken { host: String },
-    /// The API refused the token (401), or it lacks access (403 without a rate limit).
-    #[error("GitHub refused the request ({status}): {message}")]
-    Auth { status: u16, message: String },
+    /// No credentials anywhere we look.
+    #[error("{}", no_credentials(*service, host))]
+    NoToken { service: Service, host: String },
+    /// The API refused the credentials (401), or they lack access (403 without a rate limit).
+    #[error("{service} refused the request ({status}): {message}")]
+    Auth {
+        service: Service,
+        status: u16,
+        message: String,
+    },
     /// A rate limit was hit and waiting it out would take too long.
     #[error("{0}")]
     RateLimited(RateLimit),
     /// 404 for something that should exist.
-    #[error("not found on GitHub: {0}")]
-    NotFound(String),
+    #[error("not found on {service}: {what}")]
+    NotFound { service: Service, what: String },
     /// 410: the issue was deleted (or issues are disabled).
-    #[error("gone from GitHub: {0}")]
-    Gone(String),
+    #[error("gone from {service}: {what}")]
+    Gone { service: Service, what: String },
     /// Any other HTTP error status.
-    #[error("GitHub answered {status} for {what}: {message}")]
+    #[error("{service} answered {status} for {what}: {message}")]
     Http {
+        service: Service,
         status: u16,
         what: String,
         message: String,
     },
     /// The request didn't get an answer (DNS, TLS, connection, timeout).
-    #[error("cannot reach GitHub: {0}")]
-    Network(String),
+    #[error("cannot reach {service}: {message}")]
+    Network { service: Service, message: String },
     /// The answer wasn't the JSON we expected.
-    #[error("unexpected answer from GitHub for {what}: {message}")]
-    Decode { what: String, message: String },
+    #[error("unexpected answer from {service} for {what}: {message}")]
+    Decode {
+        service: Service,
+        what: String,
+        message: String,
+    },
     /// The external's configuration is invalid.
     #[error("{0}")]
     Config(String),
@@ -107,15 +181,21 @@ pub enum Error {
 impl Error {
     /// A stable, machine-readable name for the error (the CLI's `error.kind`).
     pub fn kind(&self) -> &'static str {
+        use Service::{Github as G, Jira as J};
         match self {
             Self::NoToken { .. } => "no_token",
-            Self::Auth { .. } => "github_auth",
+            Self::Auth { service: G, .. } => "github_auth",
+            Self::Auth { service: J, .. } => "jira_auth",
             Self::RateLimited(_) => "rate_limited",
-            Self::NotFound(_) => "github_not_found",
-            Self::Gone(_) => "github_gone",
-            Self::Http { .. } => "github",
-            Self::Network(_) => "network",
-            Self::Decode { .. } => "github_decode",
+            Self::NotFound { service: G, .. } => "github_not_found",
+            Self::NotFound { service: J, .. } => "jira_not_found",
+            Self::Gone { service: G, .. } => "github_gone",
+            Self::Gone { service: J, .. } => "jira_gone",
+            Self::Http { service: G, .. } => "github",
+            Self::Http { service: J, .. } => "jira",
+            Self::Network { .. } => "network",
+            Self::Decode { service: G, .. } => "github_decode",
+            Self::Decode { service: J, .. } => "jira_decode",
             Self::Config(_) => "external_config",
             Self::UnknownExternal(_) => "unknown_external",
             Self::NotLinked(_) => "not_linked",
@@ -126,14 +206,20 @@ impl Error {
             Self::Io(_) => "io",
         }
     }
+
+    /// The item is gone upstream (404 or 410).
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::NotFound { .. } | Self::Gone { .. })
+    }
 }
 
-/// Details of a rate limit GitHub reported.
+/// Details of a rate limit a service reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RateLimit {
-    /// The secondary (abuse) limit rather than the hourly quota.
+    pub service: Service,
+    /// GitHub's secondary (abuse) limit rather than the hourly quota.
     pub secondary: bool,
-    /// Seconds GitHub asked us to wait (`Retry-After`).
+    /// Seconds the service asked us to wait (`Retry-After`).
     pub retry_after: Option<u64>,
     /// When the quota resets, in seconds since the Unix epoch (`x-ratelimit-reset`).
     pub reset: Option<i64>,
@@ -141,10 +227,13 @@ pub struct RateLimit {
 
 impl std::fmt::Display for RateLimit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let service = self.service;
         if self.secondary {
-            write!(f, "GitHub's secondary rate limit was hit")?;
+            write!(f, "{service}'s secondary rate limit was hit")?;
+        } else if service == Service::Jira {
+            write!(f, "Jira's rate limit was hit")?;
         } else {
-            write!(f, "GitHub's API rate limit is used up")?;
+            write!(f, "{service}'s API rate limit is used up")?;
         }
         if let Some(secs) = self.retry_after {
             write!(f, "; retry in {secs}s")?;

@@ -1,18 +1,20 @@
-//! `taskr external …` (design §10): connect the project to GitHub, pull issues one way, and the
-//! explicit commands that write to GitHub.
+//! `taskr external …` (design §10): connect the project to GitHub or Jira, pull issues one way, and
+//! the explicit commands that write to them.
 //!
-//! Only `publish`, `push` and `comment` write to GitHub. Each prints what it changes; with
+//! Only `publish`, `push` and `comment` write to an external. Each prints what it changes; with
 //! `--dry-run` it reads what it needs and stops there. `sync`, `diff` and `link` only read;
 //! `add`, `list`, `show`, `remove`, `status` and `unlink` don't touch the network at all.
 
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
-use taskr_external::config::parse_issue_ref;
 use taskr_external::http::Client;
 use taskr_external::mirror::{self, Field};
 use taskr_external::pull::{self, PullOptions, PullReport};
-use taskr_external::{GITHUB, GithubConfig, auth, github, write};
+use taskr_external::tracker::connect;
+use taskr_external::{
+    ExternalConfig, GithubConfig, Item, JiraConfig, Service, Tracker, jira, write,
+};
 use taskr_model::{DocUrl, ExternalState, Project, Task, Timestamp};
 use taskr_sync::Repo;
 
@@ -27,7 +29,7 @@ static PULLING: Mutex<()> = Mutex::new(());
 
 pub fn run(ctx: &Ctx, cmd: ExternalCommand) -> Result<Report> {
     match cmd {
-        ExternalCommand::Add(args) => add(ctx, args),
+        ExternalCommand::Add(args) => add(ctx, *args),
         ExternalCommand::List => list(ctx),
         ExternalCommand::Show { name } => show(ctx, &name),
         ExternalCommand::Remove { name } => remove(ctx, &name),
@@ -52,15 +54,14 @@ pub fn run(ctx: &Ctx, cmd: ExternalCommand) -> Result<Report> {
     }
 }
 
-/// A client for `cfg`'s API with a token found as design §10.1 says (the relayed client's
+/// A client for `cfg`'s API with credentials found as design §10.1 says (the relayed client's
 /// environment first).
-fn client(ctx: &Ctx, cfg: &GithubConfig) -> Result<Client> {
-    let token = auth::find_token(&cfg.host, |var| ctx.token_var(var))?;
-    Ok(Client::new(&cfg.api_base(), token))
+fn client(ctx: &Ctx, cfg: &ExternalConfig) -> Result<Client> {
+    Ok(connect(cfg, |var| ctx.token_var(var))?)
 }
 
-fn config(pc: &ProjectCtx, name: &str) -> Result<GithubConfig> {
-    GithubConfig::of(&pc.project, name).map_err(|e| match e {
+fn config(pc: &ProjectCtx, name: &str) -> Result<ExternalConfig> {
+    ExternalConfig::of(&pc.project, name).map_err(|e| match e {
         taskr_external::Error::UnknownExternal(_) => unknown_external(pc, name),
         other => other.into(),
     })
@@ -81,7 +82,11 @@ fn unknown_external(pc: &ProjectCtx, name: &str) -> CliError {
 }
 
 /// The external a task command means: `name`, else the only one the task is linked to.
-fn external_of(pc: &ProjectCtx, task: &Task, name: Option<&str>) -> Result<(String, GithubConfig)> {
+fn external_of(
+    pc: &ProjectCtx,
+    task: &Task,
+    name: Option<&str>,
+) -> Result<(String, ExternalConfig)> {
     let name = match name {
         Some(n) => n.to_owned(),
         None => write::only_linked(task)?,
@@ -119,65 +124,161 @@ fn shown(field: Field, value: &str) -> String {
 
 // --- add / list / show / remove ------------------------------------------------------------------
 
+fn invalid(message: impl Into<String>) -> CliError {
+    CliError::user("external_config", message.into())
+}
+
+/// Rejects the flags of the other kind.
+fn only_for(kind: &str, flags: &[(&str, bool)]) -> Result<()> {
+    let given: Vec<&str> = flags
+        .iter()
+        .filter(|(_, set)| *set)
+        .map(|(f, _)| *f)
+        .collect();
+    if given.is_empty() {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{} {} only for {kind} externals",
+            given.join(", "),
+            if given.len() == 1 { "is" } else { "are" }
+        )))
+    }
+}
+
+fn github_config(args: &ExternalAddArgs) -> Result<GithubConfig> {
+    only_for(
+        "jira",
+        &[
+            ("--url", args.url.is_some()),
+            ("--key", args.key.is_some()),
+            ("--jql", args.jql.is_some()),
+            ("--status-map", !args.status_map.is_empty()),
+            ("--issue-type", args.issue_type.is_some()),
+            ("--deployment", args.deployment.is_some()),
+        ],
+    )?;
+    let repo = args
+        .repo
+        .as_deref()
+        .ok_or_else(|| invalid("a github external needs --repo owner/name"))?;
+    let mut cfg = GithubConfig::new(repo)?;
+    if let Some(host) = args.host.as_deref().filter(|h| !h.trim().is_empty()) {
+        cfg.host = host.trim().to_owned();
+    }
+    cfg.api_url = args.api_url.clone().filter(|u| !u.trim().is_empty());
+    cfg.query = args.query.clone().filter(|q| !q.trim().is_empty());
+    cfg.include_closed = args.include_closed;
+    cfg.include_prs = args.include_prs;
+    for spec in &args.status_labels {
+        cfg.add_status_label(spec)?;
+    }
+    Ok(cfg)
+}
+
+fn jira_config(args: &ExternalAddArgs) -> Result<JiraConfig> {
+    only_for(
+        "github",
+        &[
+            ("--repo", args.repo.is_some()),
+            ("--host", args.host.is_some()),
+            ("--query", args.query.is_some()),
+            ("--include-prs", args.include_prs),
+            ("--status-label", !args.status_labels.is_empty()),
+            ("--api-url", args.api_url.is_some()),
+        ],
+    )?;
+    let (Some(url), Some(key)) = (args.url.as_deref(), args.key.as_deref()) else {
+        return Err(invalid(
+            "a jira external needs --url (the site, e.g. https://acme.atlassian.net) and --key \
+             (the Jira project key, e.g. ABC)",
+        ));
+    };
+    let mut cfg = JiraConfig::new(url, key)?;
+    if let Some(d) = &args.deployment {
+        cfg.deployment = taskr_external::config::Deployment::parse(d)?;
+    }
+    if let Some(jql) = args.jql.as_deref().filter(|q| !q.trim().is_empty()) {
+        jira::check_jql(jql)?;
+        cfg.jql = Some(jql.trim().to_owned());
+    }
+    cfg.include_closed = args.include_closed;
+    cfg.issue_type = args.issue_type.clone().filter(|t| !t.trim().is_empty());
+    for spec in &args.status_map {
+        cfg.add_status(spec)?;
+    }
+    Ok(cfg)
+}
+
 fn add(ctx: &Ctx, args: ExternalAddArgs) -> Result<Report> {
     let pc = ctx.project()?;
-    let ExternalKind::Github = args.kind;
-    let name = args.name.trim();
+    let name = args.name.trim().to_owned();
     if name.is_empty() || name.contains(|c: char| c.is_whitespace() || c == ':') {
         return Err(CliError::user(
             "invalid_input",
             format!("invalid external name `{name}`: no spaces or `:`"),
         ));
     }
-    if pc.project.externals.contains_key(name) && !args.force {
+    if pc.project.externals.contains_key(&name) && !args.force {
         return Err(CliError::user(
             "external_exists",
             format!("the project already has an external named `{name}` (--force replaces it)"),
         ));
     }
-    let mut cfg = GithubConfig::new(&args.repo)?;
-    if let Some(host) = args.host.filter(|h| !h.trim().is_empty()) {
-        cfg.host = host.trim().to_owned();
-    }
-    cfg.api_url = args.api_url.filter(|u| !u.trim().is_empty());
-    cfg.query = args.query.filter(|q| !q.trim().is_empty());
-    cfg.include_closed = args.include_closed;
-    cfg.include_prs = args.include_prs;
-    for spec in &args.status_labels {
-        cfg.add_status_label(spec)?;
-    }
+    let cfg = match args.kind {
+        ExternalKind::Github => ExternalConfig::Github(github_config(&args)?),
+        ExternalKind::Jira => ExternalConfig::Jira(jira_config(&args)?),
+    };
     cfg.validate(&pc.project)?;
     let external = cfg.to_external();
-    let name = name.to_owned();
     ctx.repo.edit::<Project, _>(pc.url, |p| {
         p.externals.insert(name.clone(), external);
         Ok(())
     })?;
-    let human = format!(
-        "Added external {} → {} (GitHub{}). Pull its issues with `taskr external sync {name}`.",
-        paint(&name, Style::Bold),
-        cfg.full_name(),
-        if cfg.host == taskr_external::config::GITHUB_COM {
-            String::new()
-        } else {
-            format!(" at {}", cfg.host)
+    let site = match &cfg {
+        ExternalConfig::Github(c) if c.host == taskr_external::config::GITHUB_COM => {
+            "GitHub".to_owned()
         }
+        ExternalConfig::Github(c) => format!("GitHub at {}", c.host),
+        ExternalConfig::Jira(c) => format!("Jira {}", c.deployment.name()),
+    };
+    let human = format!(
+        "Added external {} → {} ({site}). Pull its issues with `taskr external sync {name}`.",
+        paint(&name, Style::Bold),
+        match &cfg {
+            ExternalConfig::Github(c) => c.full_name(),
+            ExternalConfig::Jira(c) => c.scope(),
+        },
     );
     Ok(Report::new(external_json(&name, &cfg, None), human))
 }
 
-fn external_json(name: &str, cfg: &GithubConfig, linked: Option<usize>) -> Value {
-    let mut v = json!({
-        "name": name,
-        "kind": GITHUB,
-        "repo": cfg.full_name(),
-        "host": cfg.host,
-        "api_url": cfg.api_base(),
-        "query": cfg.query,
-        "include_closed": cfg.include_closed,
-        "include_prs": cfg.include_prs,
-        "status_labels": cfg.status_labels,
-    });
+fn external_json(name: &str, cfg: &ExternalConfig, linked: Option<usize>) -> Value {
+    let mut v = match cfg {
+        ExternalConfig::Github(c) => json!({
+            "name": name,
+            "kind": taskr_external::GITHUB,
+            "repo": c.full_name(),
+            "host": c.host,
+            "api_url": c.api_base(),
+            "query": c.query,
+            "include_closed": c.include_closed,
+            "include_prs": c.include_prs,
+            "status_labels": c.status_labels,
+        }),
+        ExternalConfig::Jira(c) => json!({
+            "name": name,
+            "kind": taskr_external::JIRA,
+            "url": c.url,
+            "project": c.project,
+            "deployment": c.deployment.name(),
+            "jql": c.jql,
+            "include_closed": c.include_closed,
+            "issue_type": c.issue_type(),
+            "status_map": c.status_map,
+            "cancelled_resolutions": c.cancelled_resolutions,
+        }),
+    };
     if let Some(n) = linked {
         v["linked_tasks"] = json!(n);
     }
@@ -189,27 +290,30 @@ fn list(ctx: &Ctx) -> Result<Report> {
     let mut rows = Vec::new();
     let mut human = String::new();
     for (name, external) in &pc.project.externals {
-        match GithubConfig::from_map(&external.config) {
-            Ok(cfg) if external.kind == GITHUB => {
+        match ExternalConfig::from_external(name, external) {
+            Ok(cfg) => {
+                let extra = match &cfg {
+                    ExternalConfig::Github(c) => c.query.clone(),
+                    ExternalConfig::Jira(c) => c.jql.clone(),
+                };
                 human.push_str(&format!(
-                    "{}  github  {}{}\n",
+                    "{}  {}  {}{}\n",
                     paint(name, Style::Bold),
-                    cfg.full_name(),
-                    cfg.query
-                        .as_deref()
-                        .map(|q| format!("  ({q})"))
-                        .unwrap_or_default()
+                    cfg.service().kind(),
+                    cfg.scope(),
+                    extra.map(|q| format!("  ({q})")).unwrap_or_default()
                 ));
                 rows.push(external_json(name, &cfg, None));
             }
-            _ => {
+            Err(_) => {
                 human.push_str(&format!("{name}  {} (not supported)\n", external.kind));
                 rows.push(json!({"name": name, "kind": external.kind}));
             }
         }
     }
     if rows.is_empty() {
-        human = "No externals. Add one with `taskr external add <name> github --repo owner/name`."
+        human = "No externals. Add one with `taskr external add <name> github --repo owner/name` \
+                 or `taskr external add <name> jira --url <site> --key <KEY>`."
             .to_owned();
     }
     Ok(Report::new(json!({ "externals": rows }), human.trim_end()))
@@ -227,25 +331,44 @@ fn show(ctx: &Ctx, name: &str) -> Result<Report> {
                 .is_some_and(|l| l.state == ExternalState::Linked)
         })
         .count();
-    let mut human = format!(
-        "{}  github\n  repo            {}\n  host            {}\n  api             {}\n",
-        paint(name, Style::Bold),
-        cfg.full_name(),
-        cfg.host,
-        cfg.api_base()
-    );
-    if let Some(q) = &cfg.query {
-        human.push_str(&format!("  query           {q}\n"));
+    let mut human = format!("{}  {}\n", paint(name, Style::Bold), cfg.service().kind());
+    let mut line = |k: &str, v: &dyn std::fmt::Display| human.push_str(&format!("  {k:<15} {v}\n"));
+    match &cfg {
+        ExternalConfig::Github(c) => {
+            line("repo", &c.full_name());
+            line("host", &c.host);
+            line("api", &c.api_base());
+            if let Some(q) = &c.query {
+                line("query", q);
+            }
+            line("include closed", &c.include_closed);
+            line("include PRs", &c.include_prs);
+            for (label, status) in &c.status_labels {
+                line("status label", &format!("{label} → {status}"));
+            }
+        }
+        ExternalConfig::Jira(c) => {
+            line("site", &c.url);
+            line("project", &c.project);
+            line("deployment", &c.deployment.name());
+            if let Some(q) = &c.jql {
+                line("jql", q);
+            }
+            line("include closed", &c.include_closed);
+            line("issue type", &c.issue_type());
+            for (jira_status, status) in &c.status_map {
+                line("status", &format!("{jira_status} → {status}"));
+            }
+            if let Some(list) = &c.cancelled_resolutions {
+                line("cancelled as", &list.join(", "));
+            }
+        }
     }
-    human.push_str(&format!(
-        "  include closed  {}\n  include PRs     {}\n",
-        cfg.include_closed, cfg.include_prs
-    ));
-    for (label, status) in &cfg.status_labels {
-        human.push_str(&format!("  status label    {label} → {status}\n"));
-    }
-    human.push_str(&format!("  linked tasks    {linked}"));
-    Ok(Report::new(external_json(name, &cfg, Some(linked)), human))
+    line("linked tasks", &linked);
+    Ok(Report::new(
+        external_json(name, &cfg, Some(linked)),
+        human.trim_end(),
+    ))
 }
 
 fn remove(ctx: &Ctx, name: &str) -> Result<Report> {
@@ -278,7 +401,12 @@ fn remove(ctx: &Ctx, name: &str) -> Result<Report> {
 
 // --- sync / status ------------------------------------------------------------------------------
 
-/// Pulls every GitHub external of `project` (or just `only`), one at a time per process.
+/// Whether taskr can pull externals of this `kind`.
+pub fn is_supported(kind: &str) -> bool {
+    Service::of_kind(kind).is_some()
+}
+
+/// Pulls every external of `project` (or just `only`), one at a time per process.
 pub fn pull_project(
     repo: &Repo,
     project: DocUrl,
@@ -295,16 +423,15 @@ pub fn pull_project(
         None => p
             .externals
             .iter()
-            .filter(|(_, e)| e.kind == GITHUB)
+            .filter(|(_, e)| is_supported(&e.kind))
             .map(|(n, _)| n.clone())
             .collect(),
     };
     let _one_at_a_time = PULLING.lock().unwrap_or_else(|e| e.into_inner());
     let mut reports = Vec::new();
     for name in names {
-        let cfg = GithubConfig::of(&p, &name)?;
-        let token = auth::find_token(&cfg.host, &token_var)?;
-        let client = Client::new(&cfg.api_base(), token);
+        let cfg = ExternalConfig::of(&p, &name)?;
+        let client = connect(&cfg, &token_var)?;
         reports.push(pull::sync(
             repo,
             project,
@@ -326,7 +453,7 @@ pub fn report_line(r: &PullReport) -> String {
         line.push_str(&format!(", {} skipped", r.skipped));
     }
     if r.not_modified {
-        line.push_str(" (no changes on GitHub)");
+        line.push_str(" (no changes upstream)");
     }
     line
 }
@@ -335,7 +462,7 @@ fn sync(ctx: &Ctx, name: Option<&str>, full: bool) -> Result<Report> {
     let pc = ctx.project()?;
     if let Some(name) = name {
         config(&pc, name)?;
-    } else if !pc.project.externals.values().any(|e| e.kind == GITHUB) {
+    } else if !pc.project.externals.values().any(|e| is_supported(&e.kind)) {
         return Err(CliError::user(
             "no_externals",
             "the project has no externals; add one with `taskr external add`",
@@ -443,15 +570,21 @@ pub fn state_str(state: ExternalState) -> &'static str {
 
 // --- diff / push -------------------------------------------------------------------------------
 
-/// The task, its external, and its issue as GitHub has it now.
+/// The task, its external, and its issue as the external has it now.
 struct Live {
     pc: ProjectCtx,
     url: DocUrl,
     task: Task,
     name: String,
-    cfg: GithubConfig,
+    cfg: ExternalConfig,
     client: Client,
-    issue: github::Issue,
+    item: Item,
+}
+
+impl Live {
+    fn tracker(&self) -> Tracker<'_> {
+        Tracker::new(self.cfg.clone(), &self.client)
+    }
 }
 
 fn live(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Live> {
@@ -459,9 +592,13 @@ fn live(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Live> {
     let url = ctx.resolve(&pc, input)?;
     let task = ctx.task(url)?;
     let (name, cfg) = external_of(&pc, &task, name)?;
-    let (_, number) = write::linked_issue(&task, &name)?;
+    let link = write::linked(&task, &name)?;
     let client = client(ctx, &cfg)?;
-    let issue = github::fetch_issue(&client, &cfg, number)?;
+    let item = Tracker::new(cfg.clone(), &client).fetch(
+        &pc.project,
+        link.key.as_deref().unwrap_or(""),
+        link.id.as_deref().unwrap_or(""),
+    )?;
     Ok(Live {
         pc,
         url,
@@ -469,17 +606,17 @@ fn live(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Live> {
         name,
         cfg,
         client,
-        issue,
+        item,
     })
 }
 
 fn diff(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Report> {
     let l = live(ctx, input, name)?;
     let link = &l.task.external[&l.name];
-    let upstream = github::map_issue(&l.issue, &l.cfg, &l.pc.project);
-    let fields = write::diff(&l.task, link, &upstream);
-    let key = l.issue.key(&l.cfg);
-    let mut human = format!("{} ↔ {key}  {}\n", id(&l.pc, l.url), l.issue.html_url);
+    let fields = write::diff(&l.task, link, &l.item.values);
+    let service = l.cfg.service();
+    let upstream = service.kind();
+    let mut human = format!("{} ↔ {}  {}\n", id(&l.pc, l.url), l.item.key, l.item.url);
     for f in &fields {
         let field = Field::parse(f.field).unwrap_or(Field::Title);
         if !f.differs && !f.changed_upstream {
@@ -487,13 +624,13 @@ fn diff(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Report> {
             continue;
         }
         let why = match (f.changed_locally, f.changed_upstream) {
-            (true, true) => "changed on both sides; the next pull takes GitHub's",
-            (true, false) => "changed locally; `taskr external push` sends it",
-            (false, true) => "changed on GitHub; the next pull takes it",
-            (false, false) => "differs",
+            (true, true) => format!("changed on both sides; the next pull takes {service}'s"),
+            (true, false) => "changed locally; `taskr external push` sends it".to_owned(),
+            (false, true) => format!("changed on {service}; the next pull takes it"),
+            (false, false) => "differs".to_owned(),
         };
         human.push_str(&format!(
-            "  {:<12} local {}  github {}  ({why})\n",
+            "  {:<12} local {}  {upstream} {}  ({why})\n",
             f.field,
             shown(field, &f.local),
             shown(field, &f.upstream)
@@ -503,17 +640,18 @@ fn diff(ctx: &Ctx, input: &str, name: Option<&str>) -> Result<Report> {
         json!({
             "id": l.pc.short_id(l.url),
             "external": l.name,
-            "key": key,
-            "issue_url": l.issue.html_url,
+            "key": l.item.key,
+            "issue_url": l.item.url,
             "fields": fields,
         }),
         human.trim_end(),
     ))
 }
 
-fn parse_fields(names: &[String]) -> Result<Vec<Field>> {
+/// The fields named, or `None` for the default: every field the service takes.
+fn parse_fields(names: &[String]) -> Result<Option<Vec<Field>>> {
     if names.is_empty() {
-        return Ok(Field::ALL.into_iter().filter(|f| f.pushable()).collect());
+        return Ok(None);
     }
     names
         .iter()
@@ -523,12 +661,14 @@ fn parse_fields(names: &[String]) -> Result<Vec<Field>> {
                 CliError::user(
                     "invalid_field",
                     format!(
-                        "unknown field `{n}`: use title, description, status, tags or assignee"
+                        "unknown field `{n}`: use title, description, status, tags, assignee or \
+                         deadline"
                     ),
                 )
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
 }
 
 fn push(
@@ -540,10 +680,12 @@ fn push(
 ) -> Result<Report> {
     let fields = parse_fields(fields)?;
     let l = live(ctx, input, name)?;
-    let plan = write::plan_push(&l.task, &l.pc.project, &l.cfg, &l.issue, &fields);
+    let tracker = l.tracker();
+    let fields = fields.unwrap_or_else(|| tracker.pushable());
+    let plan = tracker.plan_push(&l.pc.project, &l.task, &l.item, &fields)?;
     let mut human = String::new();
     let verb = if dry_run { "Would push" } else { "Pushing" };
-    if plan.patch.is_empty() {
+    if plan.is_empty() {
         human.push_str(&format!(
             "Nothing to push: {} matches {} in the chosen fields.\n",
             id(&l.pc, l.url),
@@ -573,15 +715,14 @@ fn push(
         ));
     }
     let mut pushed = false;
-    if !dry_run && !plan.patch.is_empty() {
-        let issue = write::push(&l.client, &l.cfg, &plan)?;
-        write::absorb(
+    if !dry_run && !plan.is_empty() {
+        let item = tracker.push(&l.pc.project, &plan)?;
+        write::absorb_item(
             &ctx.repo,
             l.url,
             &l.pc.project,
-            &l.cfg,
             &l.name,
-            &issue,
+            &item,
             false,
             ctx.now,
         )?;
@@ -597,13 +738,37 @@ fn push(
             "pushed": pushed,
             "changes": plan.changes,
             "skipped": plan.skipped,
-            "request": if plan.patch.is_empty() { Value::Null } else { Value::Object(plan.patch.clone()) },
+            "request": plan.request,
         }),
         human.trim_end(),
     ))
 }
 
 // --- publish / link / unlink / comment ------------------------------------------------------------
+
+/// The title, body and labels of a create request (GitHub's, or Jira's `fields`).
+fn request_parts(request: &Value) -> (String, String, Option<Vec<String>>) {
+    let fields = request.get("fields").unwrap_or(request);
+    let text = |a: &str, b: &str| {
+        fields
+            .get(a)
+            .or_else(|| fields.get(b))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let labels = fields.get("labels").and_then(Value::as_array).map(|l| {
+        l.iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    });
+    (
+        text("title", "summary"),
+        text("body", "description"),
+        labels,
+    )
+}
 
 fn publish(ctx: &Ctx, input: &str, to: &str, labels: bool, dry_run: bool) -> Result<Report> {
     let pc = ctx.project()?;
@@ -625,16 +790,18 @@ fn publish(ctx: &Ctx, input: &str, to: &str, labels: bool, dry_run: bool) -> Res
         ));
     }
     let client = client(ctx, &cfg)?;
-    let plan = write::plan_publish(&client, &cfg, &pc.project, url, &task, labels)?;
+    let tracker = Tracker::new(cfg.clone(), &client);
+    let plan = tracker.plan_publish(&pc.project, url, &task, labels)?;
     let mut human = String::new();
     match &plan.existing {
-        Some(issue) => human.push_str(&format!(
+        Some(item) => human.push_str(&format!(
             "{} was already published as {} (found by its marker); {}linking it.\n",
             id(&pc, url),
-            issue.key(&cfg),
+            item.key,
             if dry_run { "would be " } else { "" }
         )),
         None => {
+            let (title, body, labels) = request_parts(&plan.request);
             human.push_str(&format!(
                 "{} {} as a new issue in {}:\n  title   {}\n  body    {}\n",
                 if dry_run {
@@ -643,39 +810,40 @@ fn publish(ctx: &Ctx, input: &str, to: &str, labels: bool, dry_run: bool) -> Res
                     "Publishing"
                 },
                 id(&pc, url),
-                cfg.full_name(),
-                short(&task.title),
-                short(plan.create["body"].as_str().unwrap_or(""))
+                cfg.scope(),
+                short(&title),
+                short(&body)
             ));
-            if let Some(labels) = plan.create.get("labels").and_then(Value::as_array) {
-                let names: Vec<&str> = labels.iter().filter_map(Value::as_str).collect();
-                human.push_str(&format!("  labels  {}\n", names.join(", ")));
+            if let Some(labels) = labels {
+                human.push_str(&format!("  labels  {}\n", labels.join(", ")));
             }
-            if let Some(reason) = plan.close {
-                human.push_str(&format!("  then closed as {reason}\n"));
+            if let Some(then) = &plan.then {
+                human.push_str(&format!("  then {then}\n"));
             }
         }
     }
     let mut issue_json = Value::Null;
+    let mut note_json = Value::Null;
     if !dry_run {
-        let issue = write::publish(&client, &cfg, &plan)?;
-        write::link_published(&ctx.repo, url, &pc.project, &cfg, to, &issue, ctx.now)?;
-        human.push_str(&format!(
-            "Linked to {}  {}",
-            issue.key(&cfg),
-            issue.html_url
-        ));
-        issue_json = json!({"key": issue.key(&cfg), "url": issue.html_url, "number": issue.number});
+        let (item, note) = tracker.publish(&pc.project, &plan)?;
+        write::link_published_item(&ctx.repo, url, to, &item, ctx.now)?;
+        if let Some(note) = &note {
+            human.push_str(&format!("Note: {note}\n"));
+            note_json = json!(note);
+        }
+        human.push_str(&format!("Linked to {}  {}", item.key, item.url));
+        issue_json = json!({"key": item.key, "url": item.url, "id": item.id});
     }
     Ok(Report::new(
         json!({
             "id": pc.short_id(url),
             "external": to,
             "dry_run": dry_run,
-            "existing": plan.existing.as_ref().map(|i| i.key(&cfg)),
-            "request": if plan.existing.is_some() { Value::Null } else { plan.create.clone() },
-            "close": plan.close,
+            "existing": plan.existing.as_ref().map(|i| i.key.clone()),
+            "request": if plan.existing.is_some() { Value::Null } else { plan.request.clone() },
+            "then": plan.then,
             "issue": issue_json,
+            "note": note_json,
         }),
         human.trim_end(),
     ))
@@ -688,25 +856,24 @@ fn link(ctx: &Ctx, input: &str, target: &str, dry_run: bool) -> Result<Report> {
     let (name, issue_ref) = target.split_once(':').ok_or_else(|| {
         CliError::user(
             "invalid_input",
-            format!("invalid issue `{target}`: use <external>:owner/name#123"),
+            format!(
+                "invalid issue `{target}`: use <external>:owner/name#123 (GitHub) or \
+                 <external>:ABC-123 (Jira)"
+            ),
         )
     })?;
     let cfg = config(&pc, name)?;
-    let (owner, repo, number) = parse_issue_ref(issue_ref, Some(&cfg.full_name()))?;
-    if !owner.eq_ignore_ascii_case(&cfg.owner) || !repo.eq_ignore_ascii_case(&cfg.repo) {
-        return Err(CliError::user(
-            "invalid_input",
-            format!(
-                "external `{name}` mirrors {}, not {owner}/{repo}",
-                cfg.full_name()
-            ),
-        ));
-    }
+    let client = client(ctx, &cfg)?;
+    let tracker = Tracker::new(cfg, &client);
+    let key = tracker.parse_ref(issue_ref)?;
     if let Some(link) = task
         .external
         .get(name)
         .filter(|l| l.state == ExternalState::Linked)
-        && link.key.as_deref().and_then(pull::key_number) != Some(number)
+        && !link
+            .key
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(&key))
     {
         return Err(CliError::user(
             "already_linked",
@@ -717,17 +884,16 @@ fn link(ctx: &Ctx, input: &str, target: &str, dry_run: bool) -> Result<Report> {
             ),
         ));
     }
-    let client = client(ctx, &cfg)?;
-    let issue = github::fetch_issue(&client, &cfg, number)?;
+    let item = tracker.fetch(&pc.project, &key, "")?;
     let tasks = ctx.tasks(&pc)?;
     if let Some(other) =
-        write::linked_elsewhere(tasks.iter().map(|(u, t)| (u, t)), name, &issue.node_id, url)
+        write::linked_elsewhere(tasks.iter().map(|(u, t)| (u, t)), name, &item.id, url)
     {
         return Err(CliError::user(
             "already_linked",
             format!(
                 "{} is already linked to task {}",
-                issue.key(&cfg),
+                item.key,
                 pc.short_id(other)
             ),
         )
@@ -737,35 +903,34 @@ fn link(ctx: &Ctx, input: &str, target: &str, dry_run: bool) -> Result<Report> {
         // The same merge, on a copy.
         let mut copy = task.clone();
         let mut new_link = taskr_model::ExternalLink::linked(
-            issue.key(&cfg),
-            issue.node_id.clone(),
-            Some(issue.html_url.clone()),
+            item.key.clone(),
+            item.id.clone(),
+            Some(item.url.clone()),
         );
         new_link.base = task
             .external
             .get(name)
-            .filter(|l| l.id.as_deref() == Some(issue.node_id.as_str()))
+            .filter(|l| l.id.as_deref() == Some(item.id.as_str()))
             .map(|l| l.base.clone())
             .unwrap_or_default();
         copy.external.insert(name.to_owned(), new_link);
-        let values = github::map_issue(&issue, &cfg, &pc.project);
         mirror::merge(
             &mut copy,
             &pc.project,
             name,
-            &values,
+            &item.values,
             &taskr_external::actor(name),
             ctx.now,
         )?
     } else {
-        write::link(&ctx.repo, url, &pc.project, &cfg, name, &issue, ctx.now)?
+        write::link_item(&ctx.repo, url, &pc.project, name, &item, ctx.now)?
     };
     let mut human = format!(
         "{} {} to {}  {}\n",
         if dry_run { "Would link" } else { "Linked" },
         id(&pc, url),
-        issue.key(&cfg),
-        issue.html_url
+        item.key,
+        item.url
     );
     for c in &changes {
         human.push_str(&format!(
@@ -783,8 +948,8 @@ fn link(ctx: &Ctx, input: &str, target: &str, dry_run: bool) -> Result<Report> {
         json!({
             "id": pc.short_id(url),
             "external": name,
-            "key": issue.key(&cfg),
-            "issue_url": issue.html_url,
+            "key": item.key,
+            "issue_url": item.url,
             "dry_run": dry_run,
             "changes": changed,
         }),
@@ -832,7 +997,7 @@ fn comment(ctx: &Ctx, input: &str, args: &[String], dry_run: bool) -> Result<Rep
     let url = ctx.resolve(&pc, input)?;
     let task = ctx.task(url)?;
     let (name, cfg) = external_of(&pc, &task, name)?;
-    let (link, number) = write::linked_issue(&task, &name)?;
+    let link = write::linked(&task, &name)?;
     let key = link.key.clone().unwrap_or_default();
     if dry_run {
         return Ok(Report::new(
@@ -841,7 +1006,7 @@ fn comment(ctx: &Ctx, input: &str, args: &[String], dry_run: bool) -> Result<Rep
         ));
     }
     let client = client(ctx, &cfg)?;
-    let comment_url = write::comment(&client, &cfg, number, text)?;
+    let comment_url = Tracker::new(cfg, &client).comment(&key, text)?;
     Ok(Report::new(
         json!({"id": pc.short_id(url), "external": name, "key": key, "dry_run": false, "comment_url": comment_url}),
         format!("Commented on {key}: {comment_url}"),

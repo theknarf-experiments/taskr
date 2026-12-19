@@ -130,30 +130,36 @@ pub enum Command {
     Sync(SyncArgs),
     /// Fetch a project (and its tasks and boards) from a peer.
     Clone(CloneArgs),
-    /// Mirror an issue tracker (GitHub) into the project, one way, and write to it on request.
+    /// Mirror an issue tracker (GitHub, Jira) into the project, one way, and write to it on request.
     #[command(subcommand, long_about = EXTERNAL_HELP)]
     External(ExternalCommand),
 }
 
 const EXTERNAL_HELP: &str = "\
-Mirror an issue tracker (GitHub) into the project.
+Mirror an issue tracker (GitHub issues, Jira) into the project.
+
+  taskr external add gh github --repo owner/name
+  taskr external add jira jira --url https://acme.atlassian.net --key ABC
 
 Sync is one way: `taskr external sync` (and `taskr serve`, when the config sets
-`[external] interval`) only reads GitHub and updates local tasks. Nothing automatic ever writes
-to GitHub: `publish`, `push` and `comment` are the only commands that do, each prints what it
+`[external] interval`) only reads the tracker and updates local tasks. Nothing automatic ever
+writes to it: `publish`, `push` and `comment` are the only commands that do, each prints what it
 changes, and `--dry-run` shows it without doing it.
 
-A field edited locally stays as it is until it changes on GitHub; then GitHub's value wins and
-the local one stays in the task's history. `taskr external status` lists such local edits,
+A field edited locally stays as it is until it changes upstream; then the tracker's value wins
+and the local one stays in the task's history. `taskr external status` lists such local edits,
 `taskr external diff` compares a task with its issue, `taskr external push` sends local values.
 
-The token comes from TASKR_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN, else from the GitHub CLI
-(`gh auth token`); it is never stored.";
+Credentials are never stored. GitHub: TASKR_GITHUB_TOKEN, GH_TOKEN or GITHUB_TOKEN, else the
+GitHub CLI (`gh auth token`). Jira: the token from TASKR_JIRA_TOKEN or JIRA_API_TOKEN (else
+~/.netrc's entry for the site), the user from TASKR_JIRA_USER, JIRA_USER or JIRA_EMAIL (else
+~/.netrc, else jira-cli's config). Jira Cloud takes your email and an API token; Data Center a
+personal access token (no user needed; TASKR_JIRA_AUTH=basic|bearer overrides).";
 
 #[derive(Debug, Subcommand)]
 pub enum ExternalCommand {
-    /// Connect the project to a GitHub repository's issues.
-    Add(ExternalAddArgs),
+    /// Connect the project to a GitHub repository's issues or a Jira project.
+    Add(Box<ExternalAddArgs>),
     /// List the project's externals.
     List,
     /// Show an external's settings and how many tasks it mirrors.
@@ -167,7 +173,7 @@ pub enum ExternalCommand {
         /// The external's name.
         name: String,
     },
-    /// Pull issues into the project (reads GitHub only).
+    /// Pull issues into the project (reads the tracker only).
     Sync {
         /// Only this external (default: all of the project's).
         name: Option<String>,
@@ -181,47 +187,47 @@ pub enum ExternalCommand {
         /// Only this task.
         id: Option<String>,
     },
-    /// Compare a task with its issue, field by field (reads GitHub).
+    /// Compare a task with its issue, field by field (reads the tracker).
     Diff {
         /// Task id.
         id: String,
         /// The external (default: the only one the task is linked to).
         name: Option<String>,
     },
-    /// Send a task's local values to its issue (writes to GitHub).
+    /// Send a task's local values to its issue (writes to the tracker).
     Push {
         /// Task id.
         id: String,
         /// The external (default: the only one the task is linked to).
         name: Option<String>,
-        /// Only these fields: title, description, status, tags, assignee (default: every field
-        /// that differs).
+        /// Only these fields: title, description, status, tags, assignee, deadline (default:
+        /// every field that differs; GitHub never takes the deadline).
         #[arg(long = "field", value_name = "FIELD", value_delimiter = ',')]
         fields: Vec<String>,
         /// Show what would change without changing it.
         #[arg(long)]
         dry_run: bool,
     },
-    /// Create an issue from a local task and link them (writes to GitHub).
+    /// Create an issue from a local task and link them (writes to the tracker).
     Publish {
         /// Task id.
         id: String,
         /// The external to publish to.
         #[arg(long, value_name = "NAME")]
         to: String,
-        /// Also send the tags (and the status label) as labels.
+        /// Also send the tags (and, on GitHub, the status label) as labels.
         #[arg(long)]
         labels: bool,
         /// Show what would happen without doing it.
         #[arg(long)]
         dry_run: bool,
     },
-    /// Link a task to an existing issue and pull its values (reads GitHub).
+    /// Link a task to an existing issue and pull its values (reads the tracker).
     Link {
         /// Task id.
         id: String,
-        /// `<external>:owner/name#123`.
-        #[arg(value_name = "NAME:OWNER/REPO#N")]
+        /// `<external>:owner/name#123` (GitHub) or `<external>:ABC-123` (Jira).
+        #[arg(value_name = "NAME:ISSUE")]
         issue: String,
         /// Show what would change without changing it.
         #[arg(long)]
@@ -234,7 +240,7 @@ pub enum ExternalCommand {
         /// The external.
         name: String,
     },
-    /// Comment on a task's issue (writes to GitHub).
+    /// Comment on a task's issue (writes to the tracker).
     Comment {
         /// Task id.
         id: String,
@@ -252,6 +258,8 @@ pub enum ExternalCommand {
 pub enum ExternalKind {
     /// GitHub issues (github.com or GitHub Enterprise).
     Github,
+    /// Jira issues (Jira Cloud, or Jira Server / Data Center).
+    Jira,
 }
 
 #[derive(Debug, Args)]
@@ -261,27 +269,47 @@ pub struct ExternalAddArgs {
     /// What it is.
     #[arg(value_enum)]
     pub kind: ExternalKind,
-    /// The repository, `owner/name`.
+    /// GitHub: the repository, `owner/name`.
     #[arg(long, value_name = "OWNER/NAME")]
-    pub repo: String,
-    /// GitHub Enterprise host (default: github.com).
+    pub repo: Option<String>,
+    /// GitHub: the GitHub Enterprise host (default: github.com).
     #[arg(long)]
     pub host: Option<String>,
-    /// Extra search qualifiers selecting the issues, e.g. 'label:backend milestone:v2'.
+    /// GitHub: extra search qualifiers selecting the issues, e.g. 'label:backend milestone:v2'.
     #[arg(long)]
     pub query: Option<String>,
-    /// Also import closed issues.
+    /// Also import closed issues (Jira: issues in a done-category status).
     #[arg(long)]
     pub include_closed: bool,
-    /// Also import pull requests.
+    /// GitHub: also import pull requests.
     #[arg(long)]
     pub include_prs: bool,
-    /// An open issue with this label gets this status: 'label=status' (repeatable).
+    /// GitHub: an open issue with this label gets this status: 'label=status' (repeatable).
     #[arg(long = "status-label", value_name = "LABEL=STATUS")]
     pub status_labels: Vec<String>,
-    /// The API's base URL, when it isn't https://api.github.com or https://<host>/api/v3.
+    /// GitHub: the API's base URL, when it isn't https://api.github.com or https://<host>/api/v3.
     #[arg(long, value_name = "URL")]
     pub api_url: Option<String>,
+    /// Jira: the site, e.g. https://acme.atlassian.net.
+    #[arg(long, value_name = "URL")]
+    pub url: Option<String>,
+    /// Jira: the project key, e.g. ABC.
+    #[arg(long, value_name = "KEY")]
+    pub key: Option<String>,
+    /// Jira: extra JQL selecting the issues, ANDed with the project, e.g. 'labels = backend'.
+    #[arg(long)]
+    pub jql: Option<String>,
+    /// Jira: an issue in this Jira status gets this status: 'Jira status=status' (repeatable).
+    /// Unmapped statuses go by category: to do → todo, in progress → the first active status,
+    /// done → done (cancelled for resolutions like Won't Do or Duplicate).
+    #[arg(long = "status-map", value_name = "JIRA STATUS=STATUS")]
+    pub status_map: Vec<String>,
+    /// Jira: the issue type `publish` creates (default: Task).
+    #[arg(long, value_name = "TYPE")]
+    pub issue_type: Option<String>,
+    /// Jira: `cloud` or `server` (Data Center); default: cloud for *.atlassian.net.
+    #[arg(long, value_name = "KIND")]
+    pub deployment: Option<String>,
     /// Replace an external of the same name.
     #[arg(long)]
     pub force: bool,

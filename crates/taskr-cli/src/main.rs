@@ -99,9 +99,8 @@ fn relay_to(stream: std::os::unix::net::UnixStream, cli: &Cli) -> Outcome {
         actor: config::actor(cli.actor.as_deref(), &config),
         cwd: std::env::current_dir().ok(),
         color: output::color_enabled(),
-        token_env: taskr_external::auth::TOKEN_VARS
-            .iter()
-            .filter_map(|&var| {
+        token_env: taskr_external::auth::relayed_vars()
+            .filter_map(|var| {
                 let value = std::env::var(var).ok().filter(|v| !v.trim().is_empty())?;
                 Some((var.to_owned(), value))
             })

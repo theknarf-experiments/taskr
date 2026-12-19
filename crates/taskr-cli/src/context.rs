@@ -29,8 +29,9 @@ pub struct Ctx {
     pub now: Timestamp,
     /// `--project` / `TASKR_PROJECT`, unparsed.
     project_arg: Option<String>,
-    /// A relayed client's GitHub token variables (`TASKR_GITHUB_TOKEN`, `GH_TOKEN`,
-    /// `GITHUB_TOKEN`), looked at before this process's own. In memory only.
+    /// A relayed client's credential variables (`taskr_external::auth::relayed_vars`: GitHub
+    /// tokens, Jira token, user and auth mode), looked at before this process's own. In memory
+    /// only.
     pub token_env: BTreeMap<String, String>,
 }
 
@@ -88,7 +89,7 @@ impl Ctx {
         }
     }
 
-    /// A GitHub token variable: the relayed client's, else this process's.
+    /// A credential variable: the relayed client's, else this process's.
     pub fn token_var(&self, name: &str) -> Option<String> {
         self.token_env
             .get(name)

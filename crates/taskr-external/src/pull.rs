@@ -1,11 +1,12 @@
-//! `taskr external sync`: pull one external into the local store (design §10.2). Reads GitHub
-//! only: every request this module makes is a `GET`.
+//! `taskr external sync`: pull one external into the local store (design §10.2). Reads only: every
+//! request this module makes is a `GET`.
 //!
-//! 1. List the issues in scope (`GET /repos/{o}/{r}/issues`, or `/search/issues` for a `query`).
-//!    An *incremental* pull asks only for issues updated since the newest one pulled before
-//!    (`since=`, conditional on the last answer's ETag, so an unchanged repo costs one free 304),
-//!    in every state, so linked issues being closed are seen. A *full* pull (the first on this
-//!    machine, then once a day, or `--full`) lists the whole scope.
+//! 1. List the items in scope ([`Tracker::list`]: GitHub's issues listing or search, a Jira JQL
+//!    search). An *incremental* pull asks only for items updated since the newest one pulled
+//!    before (minus [`SINCE_OVERLAP`]; on GitHub conditional on the last answer's ETag, so an
+//!    unchanged repo costs one free 304), in every state, so linked issues being closed are
+//!    seen. A *full* pull (the first on this machine, then once a day, or `--full`) lists the
+//!    whole scope.
 //! 2. A new issue becomes a task at its derived URL ([`crate::derive`]), linked.
 //! 3. A known issue is merged field by field against the link's base ([`crate::mirror::merge`]).
 //! 4. On a full pull, linked tasks whose issue wasn't listed are checked one by one: deleted
@@ -23,11 +24,12 @@ use taskr_model::{DocUrl, ExternalLink, ExternalState, Project, Task, Timestamp}
 use taskr_sync::Repo;
 
 use crate::cache::{self, PullCache};
-use crate::config::GithubConfig;
-use crate::github::{self, Issue, ListOptions, map_issue};
+use crate::config::ExternalConfig;
 use crate::http::{Client, Fetched};
+use crate::item::Item;
 use crate::mirror::{self, Field};
-use crate::{Error, Result, derive};
+use crate::tracker::Tracker;
+use crate::{Result, derive};
 
 /// How often an incremental pull is replaced by a full one.
 pub const FULL_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -117,12 +119,13 @@ fn index(repo: &Repo, project: &Project, external: &str) -> Result<BTreeMap<Stri
     Ok(index)
 }
 
-/// The issue number in a key `owner/name#123`.
+/// The issue number in a GitHub key `owner/name#123`.
 pub fn key_number(key: &str) -> Option<u64> {
     key.rsplit_once('#')?.1.parse().ok()
 }
 
-/// Pulls external `name` of `project` into `repo`.
+/// Pulls external `name` of `project` into `repo`, through `client` (a client for the
+/// external's service: [`crate::tracker::connect`]).
 pub fn sync(
     repo: &Repo,
     project_url: DocUrl,
@@ -133,7 +136,9 @@ pub fn sync(
     let project = repo
         .get::<Project>(project_url)?
         .ok_or(taskr_sync::Error::NotFound(project_url))?;
-    let cfg = GithubConfig::of(&project, name)?;
+    let cfg = ExternalConfig::of(&project, name)?;
+    let tracker = Tracker::new(cfg, client);
+    let cfg = &tracker.cfg;
     let cache_path = cache::path(repo.dir(), project_url, name);
     let mut cache = PullCache::load(&cache_path, &cfg.fingerprint());
     let stale = cache
@@ -145,53 +150,48 @@ pub fn sync(
         repo,
         project_url,
         project: &project,
-        cfg: &cfg,
+        include_closed: cfg.include_closed(),
         name,
         now: opts.now,
         by: crate::actor(name),
         index: index(repo, &project, name)?,
         report: PullReport {
             external: name.to_owned(),
-            repo: cfg.full_name(),
+            repo: cfg.scope(),
             full,
             ..PullReport::default()
         },
     };
 
-    let list = if full {
-        ListOptions::default()
-    } else {
-        ListOptions {
-            since: cache.since.as_deref().map(listing_since),
-            all_states: true,
-        }
-    };
-    let path = github::list_path(&cfg, &list);
-    let list_url = client.url(&path);
-    // A full listing is never conditional: it must say which linked issues are missing.
-    let etag = if full {
+    let since = if full {
         None
     } else {
-        cache.etags.get(&list_url).map(String::as_str)
+        cache.since.as_deref().map(listing_since)
     };
     let mut seen = BTreeSet::new();
     let mut newest: Option<(Timestamp, String)> = cache
         .since
         .as_ref()
-        .and_then(|s| github::parse_time(s).map(|t| (t, s.clone())));
+        .and_then(|s| parse_rfc3339(s).map(|t| (t, s.clone())));
     let mut etags = BTreeMap::new();
-    match github::list_issues(client, &path, etag)? {
+    // A full listing is never conditional: it must say which linked issues are missing.
+    let etag = match tracker.list_cache_key(since.as_deref()) {
+        Some(key) if !full => cache.etags.get(&key).cloned(),
+        _ => None,
+    };
+    let listing = tracker.list(&project, since.as_deref(), etag.as_deref())?;
+    match listing.items {
         Fetched::NotModified => puller.report.not_modified = true,
         Fetched::Fresh { value, .. } => {
-            for issue in &value.items {
-                seen.insert(issue.node_id.clone());
-                if newest.as_ref().is_none_or(|(t, _)| issue.updated() > *t) {
-                    newest = Some((issue.updated(), issue.updated_at.clone()));
+            for item in &value {
+                seen.insert(item.id.clone());
+                if newest.as_ref().is_none_or(|(t, _)| item.updated > *t) {
+                    newest = Some((item.updated, item.updated_at.clone()));
                 }
-                puller.listed(issue)?;
+                puller.listed(item)?;
             }
-            if let Some(etag) = value.etag {
-                etags.insert(list_url, etag);
+            if let Some(etag) = listing.etag {
+                etags.insert(listing.cache_key, etag);
             }
         }
     }
@@ -203,27 +203,27 @@ pub fn sync(
             .filter(|(id, l)| l.state == ExternalState::Linked && !seen.contains(*id))
             .map(|(id, l)| (id.clone(), l.clone()))
             .collect();
-        for (node_id, linked) in missing {
-            let Some(number) = linked.key.as_deref().and_then(key_number) else {
+        for (id, linked) in missing {
+            let Some(key) = linked.key.clone() else {
                 continue;
             };
-            let issue_url = client.url(&github::issue_path(&cfg, number));
-            let etag = cache.etags.get(&issue_url).map(String::as_str);
-            match github::get_issue(client, &cfg, number, etag) {
-                Err(Error::NotFound(_) | Error::Gone(_)) => puller.detach(&linked)?,
+            let item_key = tracker.item_cache_key(&key, &id);
+            let etag = cache.etags.get(&item_key).map(String::as_str);
+            match tracker.get(&project, &key, &id, etag) {
+                Err(e) if e.is_missing() => puller.detach(&linked)?,
                 Err(e) => return Err(e),
                 Ok(Fetched::NotModified) => puller.report.unchanged += 1,
-                Ok(Fetched::Fresh { value: issue, etag }) => {
-                    if issue.node_id != node_id
-                        || (issue.is_open() && !linked.explicit)
-                        || (issue.is_pull_request() && !cfg.include_prs && !linked.explicit)
+                Ok(Fetched::Fresh { value: item, etag }) => {
+                    if item.id != id
+                        || (item.open && !linked.explicit)
+                        || (item.excluded && !linked.explicit)
                     {
                         // Another item now, or it left the scope.
                         puller.detach(&linked)?;
                     } else {
-                        puller.update(linked.url, &issue)?;
+                        puller.update(linked.url, &item)?;
                         if let Some(etag) = etag {
-                            etags.insert(issue_url, etag);
+                            etags.insert(item_key, etag);
                         }
                     }
                 }
@@ -243,11 +243,18 @@ pub fn sync(
     Ok(puller.report)
 }
 
+/// An RFC 3339 time as a [`Timestamp`].
+fn parse_rfc3339(s: &str) -> Option<Timestamp> {
+    s.parse::<jiff::Timestamp>()
+        .ok()
+        .map(|t| Timestamp(t.as_millisecond()))
+}
+
 struct Puller<'a> {
     repo: &'a Repo,
     project_url: DocUrl,
     project: &'a Project,
-    cfg: &'a GithubConfig,
+    include_closed: bool,
     name: &'a str,
     now: Timestamp,
     by: String,
@@ -256,61 +263,54 @@ struct Puller<'a> {
 }
 
 impl Puller<'_> {
-    /// An issue from the listing.
-    fn listed(&mut self, issue: &Issue) -> Result<()> {
-        if issue.is_pull_request() && !self.cfg.include_prs {
-            self.report.skipped += 1;
-            return Ok(());
-        }
-        match self.index.get(&issue.node_id).cloned() {
-            Some(linked) if linked.state == ExternalState::Linked => self.update(linked.url, issue),
+    /// An item from the listing.
+    fn listed(&mut self, item: &Item) -> Result<()> {
+        match self.index.get(&item.id).cloned() {
+            Some(linked) if linked.state == ExternalState::Linked => self.update(linked.url, item),
             // Detached (or an old pending link): no longer mirrored.
             Some(_) => {
                 self.report.unchanged += 1;
                 Ok(())
             }
-            None if !issue.is_open() && !self.cfg.include_closed => {
+            None if item.excluded || (!item.open && !self.include_closed) => {
                 self.report.skipped += 1;
                 Ok(())
             }
-            None => self.import(issue),
+            None => self.import(item),
         }
     }
 
-    /// A new issue: its task at the derived URL.
-    fn import(&mut self, issue: &Issue) -> Result<()> {
-        let url = derive::task_url(self.project_url, self.name, &issue.node_id);
+    /// A new item: its task at the derived URL.
+    fn import(&mut self, item: &Item) -> Result<()> {
+        let url = derive::task_url(self.project_url, self.name, &item.id);
         if self.repo.contains(url)? {
             // Imported before (here or by a peer) but not in the project's index.
-            self.add_to_project(url, issue)?;
-            return self.update(url, issue);
+            self.add_to_project(url, item)?;
+            return self.update(url, item);
         }
-        let values = map_issue(issue, self.cfg, self.project);
-        let created = issue.created();
-        // Only the issue, the project and the config decide this content: see `derive`.
+        let values = &item.values;
+        let created = item.created;
+        // Only the item, the project and the config decide this content: see `derive`.
         let mut task = Task::new(self.project_url, &values.title, &values.status, created);
         task.set_description(&values.description);
         task.set_tags(values.tags.iter().map(String::as_str))?;
         task.assignee = values.assignee.clone();
         task.deadline = values.deadline;
-        let mut link = ExternalLink::linked(
-            issue.key(self.cfg),
-            issue.node_id.clone(),
-            Some(issue.html_url.clone()),
-        );
+        let mut link =
+            ExternalLink::linked(item.key.clone(), item.id.clone(), Some(item.url.clone()));
         link.base = values.to_base();
-        link.synced_at = Some(issue.updated());
+        link.synced_at = Some(item.updated);
         task.external.insert(self.name.to_owned(), link);
         let doc = derive::initial_doc(url, &task, created.as_millis().div_euclid(1000))?;
         match self.repo.create_with(url, doc) {
             Ok(()) => {}
             Err(taskr_sync::Error::Exists(_)) => {
-                self.add_to_project(url, issue)?;
-                return self.update(url, issue);
+                self.add_to_project(url, item)?;
+                return self.update(url, item);
             }
             Err(e) => return Err(e.into()),
         }
-        self.add_to_project(url, issue)?;
+        self.add_to_project(url, item)?;
         let now = self.now;
         let name = self.name;
         self.repo.edit::<Task, _>(url, |t| {
@@ -320,10 +320,10 @@ impl Puller<'_> {
             Ok(())
         })?;
         self.index.insert(
-            issue.node_id.clone(),
+            item.id.clone(),
             Linked {
                 url,
-                key: Some(issue.key(self.cfg)),
+                key: Some(item.key.clone()),
                 state: ExternalState::Linked,
                 explicit: false,
             },
@@ -331,7 +331,7 @@ impl Puller<'_> {
         self.report.created += 1;
         self.report.tasks.push(TaskChange {
             url: url.to_string(),
-            key: issue.key(self.cfg),
+            key: item.key.clone(),
             action: "created",
             fields: Vec::new(),
             overwrote: Vec::new(),
@@ -339,9 +339,9 @@ impl Puller<'_> {
         Ok(())
     }
 
-    fn add_to_project(&self, url: DocUrl, issue: &Issue) -> Result<()> {
-        // The issue's creation time, so concurrent imports write the same entry.
-        let at = issue.created();
+    fn add_to_project(&self, url: DocUrl, item: &Item) -> Result<()> {
+        // The item's creation time, so concurrent imports write the same entry.
+        let at = item.created;
         self.repo.edit::<Project, _>(self.project_url, |p| {
             p.add_task(url, at);
             Ok(())
@@ -349,17 +349,14 @@ impl Puller<'_> {
         Ok(())
     }
 
-    /// A known issue: merge it into its task.
-    fn update(&mut self, url: DocUrl, issue: &Issue) -> Result<()> {
-        let values = map_issue(issue, self.cfg, self.project);
-        let changes = apply_issue(
+    /// A known item: merge it into its task.
+    fn update(&mut self, url: DocUrl, item: &Item) -> Result<()> {
+        let changes = apply_item(
             self.repo,
             url,
             self.project,
-            self.cfg,
             self.name,
-            issue,
-            &values,
+            item,
             false,
             &self.by,
             self.now,
@@ -371,7 +368,7 @@ impl Puller<'_> {
                 self.report.updated += 1;
                 self.report.tasks.push(TaskChange {
                     url: url.to_string(),
-                    key: issue.key(self.cfg),
+                    key: item.key.clone(),
                     action: "updated",
                     fields: changes.iter().map(|c| c.field.name().to_owned()).collect(),
                     overwrote: changes
@@ -401,37 +398,34 @@ impl Puller<'_> {
     }
 }
 
-/// Merges `issue` (mapped to `values`) into task `url`'s link to `name`, creating the link if the
-/// task has none (`explicit` says whether that link is made on purpose). The key, URL and
-/// `synced_at` are refreshed. `None` if the link is detached (left alone).
+/// Merges `item` into task `url`'s link to `name`, creating the link if the task has none
+/// (`explicit` says whether that link is made on purpose). The key, URL and `synced_at` are
+/// refreshed. `None` if the link is detached (left alone).
 #[allow(clippy::too_many_arguments)]
-pub fn apply_issue(
+pub fn apply_item(
     repo: &Repo,
     url: DocUrl,
     project: &Project,
-    cfg: &GithubConfig,
     name: &str,
-    issue: &Issue,
-    values: &mirror::Values,
+    item: &Item,
     explicit: bool,
     by: &str,
     now: Timestamp,
 ) -> Result<Option<Vec<mirror::Change>>> {
-    let key = issue.key(cfg);
     Ok(repo.edit::<Task, _>(url, |t| {
         let link = t.external.entry(name.to_owned()).or_insert_with(|| {
-            let mut link = ExternalLink::linked(key.clone(), issue.node_id.clone(), None);
+            let mut link = ExternalLink::linked(item.key.clone(), item.id.clone(), None);
             link.explicit = explicit;
             link
         });
         if link.state != ExternalState::Linked {
             return Ok(None);
         }
-        link.key = Some(key.clone());
-        link.id = Some(issue.node_id.clone());
-        link.url = Some(issue.html_url.clone());
+        link.key = Some(item.key.clone());
+        link.id = Some(item.id.clone());
+        link.url = Some(item.url.clone());
         link.synced_at = Some(now);
-        let changes = mirror::merge(t, project, name, values, by, now)?;
+        let changes = mirror::merge(t, project, name, &item.values, by, now)?;
         Ok(Some(changes))
     })?)
 }

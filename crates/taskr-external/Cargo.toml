@@ -1,6 +1,6 @@
 [package]
 name = "taskr-external"
-description = "taskr's externals (design §10): GitHub issues mirrored one way into a project"
+description = "taskr's externals (design §10): GitHub and Jira issues mirrored one way into a project"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -22,7 +22,7 @@ ureq.workspace = true
 
 [features]
 default = []
-## TESTS ONLY: an in-process fake of the GitHub REST endpoints taskr uses (the `mock` module).
+## TESTS ONLY: in-process fakes of the GitHub and Jira REST endpoints taskr uses (`mock`, `mock_jira`).
 mock = []
 
 [dev-dependencies]

@@ -56,10 +56,11 @@ impl Field {
             .find(|f| f.name().eq_ignore_ascii_case(name.trim()))
     }
 
-    /// Whether `taskr external push` can send it. The deadline comes from the milestone's due
-    /// date, which belongs to every issue in the milestone, so it is never pushed.
-    pub fn pushable(self) -> bool {
-        self != Field::Deadline
+    /// Whether `taskr external push` can send it to `service`. On GitHub the deadline comes from
+    /// the milestone's due date, which belongs to every issue in the milestone, so it is never
+    /// pushed; Jira's due date is the issue's own.
+    pub fn pushable(self, service: crate::Service) -> bool {
+        service == crate::Service::Jira || self != Field::Deadline
     }
 }
 

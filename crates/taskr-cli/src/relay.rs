@@ -64,7 +64,7 @@ pub struct CommandRequest {
     pub cwd: Option<PathBuf>,
     /// Whether the client's stdout wants colors.
     pub color: bool,
-    /// The client's GitHub token variables, if set (externals, design §10.1), so a token in the
+    /// The client's credential variables for externals, if set (design §10.1), so a token in the
     /// client's environment works while a server runs. Over the store's private socket, held in
     /// memory for the one command, never logged or stored.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]

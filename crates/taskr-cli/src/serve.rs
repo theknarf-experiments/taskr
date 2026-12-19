@@ -825,7 +825,7 @@ fn external_loop(info: &ServerInfo, every: Duration) {
                     .is_some_and(|p| {
                         p.externals
                             .values()
-                            .any(|e| e.kind == taskr_external::GITHUB)
+                            .any(|e| commands::external::is_supported(&e.kind))
                     })
             })
             .collect();

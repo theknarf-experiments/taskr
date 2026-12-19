@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use assert_cmd::Command;
 use serde_json::Value;
 use taskr_external::mock::MockGithub;
+use taskr_external::mock_jira::MockJira;
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -27,6 +28,8 @@ fn taskr_bin() -> PathBuf {
 struct Env {
     dir: TempDir,
     token: Option<String>,
+    /// More environment variables (Jira credentials).
+    extra: Vec<(String, String)>,
 }
 
 impl Env {
@@ -45,6 +48,7 @@ impl Env {
         Self {
             dir,
             token: Some(TOKEN.to_owned()),
+            extra: Vec::new(),
         }
     }
 
@@ -62,9 +66,21 @@ impl Env {
             .env_remove("TASKR_LOG")
             .env_remove("TASKR_GITHUB_TOKEN")
             .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN");
+            .env_remove("GITHUB_TOKEN")
+            .env("HOME", self.path("home"))
+            .env_remove("NETRC")
+            .env_remove("JIRA_CONFIG_FILE")
+            .env_remove("TASKR_JIRA_TOKEN")
+            .env_remove("JIRA_API_TOKEN")
+            .env_remove("TASKR_JIRA_USER")
+            .env_remove("JIRA_USER")
+            .env_remove("JIRA_EMAIL")
+            .env_remove("TASKR_JIRA_AUTH");
         if let Some(token) = &self.token {
             cmd.env("GH_TOKEN", token);
+        }
+        for (k, v) in &self.extra {
+            cmd.env(k, v);
         }
     }
 
@@ -820,4 +836,320 @@ fn a_relayed_command_uses_the_clients_token() {
     env.token = None;
     let e = env.err(&["-p", &p, "external", "sync"], 1);
     assert_eq!(e["kind"], "no_token");
+}
+
+// --- Jira ---------------------------------------------------------------------------------------
+
+/// `me@acme.io:jira-token`, as basic auth sends it.
+const JIRA_BASIC: &str = "Basic bWVAYWNtZS5pbzpqaXJhLXRva2Vu";
+
+fn jira_env() -> Env {
+    let mut env = Env::new();
+    env.token = None;
+    env.extra = vec![
+        ("JIRA_API_TOKEN".into(), "jira-token".into()),
+        ("JIRA_USER".into(), "me@acme.io".into()),
+    ];
+    env
+}
+
+/// A project with Jira external `jira` (Cloud) on the mock; its URL.
+fn project_with_jira(env: &Env, mock: &MockJira, extra: &[&str]) -> String {
+    let url = env.ok(&["project", "new", "Widgets", "--key", "WID"])["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let site = mock.url();
+    let mut args = vec![
+        "-p",
+        &url,
+        "external",
+        "add",
+        "jira",
+        "jira",
+        "--url",
+        &site,
+        "--key",
+        "ABC",
+        "--deployment",
+        "cloud",
+    ];
+    args.extend_from_slice(extra);
+    env.ok(&args);
+    url
+}
+
+#[test]
+fn jira_externals_are_added_with_their_own_flags() {
+    let env = jira_env();
+    let p = env.ok(&["project", "new", "Widgets", "--key", "WID"])["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    fn add<'a>(p: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+        let mut args = vec!["-p", p, "external", "add", "j", "jira"];
+        args.extend_from_slice(extra);
+        args
+    }
+    let e = env.err(&add(&p, &["--url", "https://acme.atlassian.net"]), 1);
+    assert_eq!(e["kind"], "external_config");
+    assert!(e["message"].as_str().unwrap().contains("--key"));
+    let e = env.err(
+        &add(
+            &p,
+            &[
+                "--url",
+                "acme.atlassian.net",
+                "--key",
+                "ABC",
+                "--repo",
+                "o/r",
+            ],
+        ),
+        1,
+    );
+    assert_eq!(e["kind"], "external_config");
+    assert!(e["message"].as_str().unwrap().contains("--repo"));
+    let e = env.err(
+        &add(
+            &p,
+            &[
+                "--url",
+                "acme.atlassian.net",
+                "--key",
+                "ABC",
+                "--jql",
+                "a = b ORDER BY c",
+            ],
+        ),
+        1,
+    );
+    assert_eq!(e["kind"], "external_config");
+    let e = env.err(
+        &add(
+            &p,
+            &[
+                "--url",
+                "acme.atlassian.net",
+                "--key",
+                "ABC",
+                "--status-map",
+                "Review=nope",
+            ],
+        ),
+        1,
+    );
+    assert_eq!(e["kind"], "external_config");
+    let e = env.err(
+        &[
+            "-p", &p, "external", "add", "g", "github", "--repo", "o/r", "--key", "ABC",
+        ],
+        1,
+    );
+    assert_eq!(e["kind"], "external_config");
+
+    let out = env.ok(&add(
+        &p,
+        &[
+            "--url",
+            "acme.atlassian.net",
+            "--key",
+            "abc",
+            "--jql",
+            "labels = backend",
+            "--status-map",
+            "In Review=doing",
+            "--issue-type",
+            "Bug",
+        ],
+    ));
+    assert_eq!(out["kind"], "jira");
+    assert_eq!(out["url"], "https://acme.atlassian.net");
+    assert_eq!(out["project"], "ABC");
+    assert_eq!(out["deployment"], "cloud");
+    assert_eq!(out["status_map"]["In Review"], "doing");
+    let text = env.text(&["-p", &p, "external", "show", "j"]);
+    assert!(text.contains("jql             labels = backend"), "{text}");
+    assert!(text.contains("issue type      Bug"), "{text}");
+    let text = env.text(&["-p", &p, "external", "list"]);
+    assert!(
+        text.contains("j  jira  ABC @ acme.atlassian.net  (labels = backend)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn jira_credentials_come_from_the_environment_or_netrc() {
+    let mock = MockJira::cloud();
+    mock.require_auth(JIRA_BASIC);
+    mock.add_issue("ABC", "One", |_| {});
+    let mut env = jira_env();
+    let p = project_with_jira(&env, &mock, &[]);
+
+    env.extra.clear();
+    let e = env.err(&["-p", &p, "external", "sync"], 1);
+    assert_eq!(e["kind"], "no_token");
+    assert!(
+        e["message"].as_str().unwrap().contains("JIRA_API_TOKEN"),
+        "{e}"
+    );
+
+    // A token without a user: Cloud needs the email.
+    env.extra = vec![("JIRA_API_TOKEN".into(), "jira-token".into())];
+    let e = env.err(&["-p", &p, "external", "sync"], 1);
+    assert_eq!(e["kind"], "external_config");
+    assert!(e["message"].as_str().unwrap().contains("JIRA_USER"), "{e}");
+
+    // ~/.netrc's entry for the site has both.
+    env.extra.clear();
+    std::fs::create_dir_all(env.path("home")).unwrap();
+    std::fs::write(
+        env.path("home").join(".netrc"),
+        "machine 127.0.0.1 login me@acme.io password jira-token\n",
+    )
+    .unwrap();
+    let out = env.ok(&["-p", &p, "external", "sync"]);
+    assert_eq!(out["externals"][0]["created"], 1);
+
+    // Wrong credentials are reported as Jira's refusal.
+    env.extra = vec![
+        ("JIRA_API_TOKEN".into(), "wrong".into()),
+        ("JIRA_USER".into(), "me@acme.io".into()),
+    ];
+    let e = env.err(&["-p", &p, "external", "sync"], 1);
+    assert_eq!(e["kind"], "jira_auth");
+}
+
+#[test]
+fn jira_sync_diff_push_publish_link_and_comment() {
+    let mock = MockJira::cloud();
+    mock.require_auth(JIRA_BASIC);
+    mock.add_user("557058:ada", "ada", "Ada Lovelace");
+    mock.add_issue("ABC", "Upstream title", |i| {
+        i.description = Some("Body".into());
+        i.labels = vec!["backend".into()];
+    });
+    mock.add_issue("ABC", "Started", |i| i.set_status("In Progress", None));
+    let env = jira_env();
+    let p = project_with_jira(&env, &mock, &[]);
+
+    let out = env.ok(&["-p", &p, "external", "sync"]);
+    assert_eq!(out["externals"][0]["created"], 2);
+    assert_eq!(out["externals"][0]["repo"], "ABC @ 127.0.0.1");
+    assert!(mock.writes().is_empty());
+    let id = env.id_of(&p, "Upstream title");
+    assert_eq!(
+        env.ok(&["-p", &p, "show", &env.id_of(&p, "Started")])["status"],
+        "doing"
+    );
+
+    // Local edits: status, diff, then push through a transition.
+    env.ok(&[
+        "-p",
+        &p,
+        "edit",
+        &id,
+        "--title",
+        "Better title",
+        "--assignee",
+        "Ada Lovelace",
+        "--due",
+        "2027-02-01",
+    ]);
+    env.ok(&["-p", &p, "done", &id]);
+    let status = env.ok(&["-p", &p, "external", "status", &id]);
+    assert_eq!(
+        status["links"][0]["differs_locally"],
+        serde_json::json!(["title", "status", "assignee", "deadline"])
+    );
+    let text = env.text(&["-p", &p, "external", "diff", &id]);
+    assert!(
+        text.contains(
+            "title        local \"Better title\"  jira \"Upstream title\"  (changed locally"
+        ),
+        "{text}"
+    );
+    let dry = env.ok(&["-p", &p, "external", "push", &id, "--dry-run"]);
+    assert_eq!(dry["pushed"], false);
+    assert_eq!(dry["request"]["transition"]["to"], "Done");
+    assert_eq!(dry["request"]["fields"]["duedate"], "2027-02-01");
+    assert!(mock.writes().is_empty(), "a dry run writes nothing");
+    let out = env.ok(&["-p", &p, "external", "push", &id]);
+    assert_eq!(out["pushed"], true);
+    let issue = mock.issue("ABC-1");
+    assert_eq!(issue.summary, "Better title");
+    assert_eq!(issue.status, "Done");
+    assert_eq!(issue.resolution.as_deref(), Some("Done"));
+    assert_eq!(issue.assignee.as_deref(), Some("557058:ada"));
+    let status = env.ok(&["-p", &p, "external", "status", &id]);
+    assert_eq!(status["links"][0]["differs_locally"], serde_json::json!([]));
+
+    // Publish a local task; the retry finds it by its property.
+    let local = env.ok(&["-p", &p, "add", "Local idea", "--tag", "ui"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let dry = env.ok(&[
+        "-p",
+        &p,
+        "external",
+        "publish",
+        &local,
+        "--to",
+        "jira",
+        "--labels",
+        "--dry-run",
+    ]);
+    assert_eq!(dry["request"]["fields"]["summary"], "Local idea");
+    assert_eq!(
+        dry["request"]["fields"]["labels"],
+        serde_json::json!(["ui"])
+    );
+    let out = env.ok(&[
+        "-p", &p, "external", "publish", &local, "--to", "jira", "--labels",
+    ]);
+    assert_eq!(out["issue"]["key"], "ABC-3");
+    assert_eq!(
+        mock.issue("ABC-3").properties["taskr"]["task"],
+        env.ok(&["-p", &p, "show", &local])["url"]
+    );
+    let e = env.err(
+        &["-p", &p, "external", "publish", &local, "--to", "jira"],
+        1,
+    );
+    assert_eq!(e["kind"], "already_linked");
+
+    // Link: by key or bare number, to this project only.
+    mock.add_issue("ABC", "Existing", |_| {});
+    let other = env.ok(&["-p", &p, "add", "To link"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let e = env.err(&["-p", &p, "external", "link", &other, "jira:XYZ-4"], 1);
+    assert_eq!(e["kind"], "invalid_input");
+    let e = env.err(&["-p", &p, "external", "link", &other, "jira:ABC-1"], 1);
+    assert_eq!(e["kind"], "already_linked");
+    let e = env.err(&["-p", &p, "external", "link", &other, "jira:99"], 1);
+    assert_eq!(e["kind"], "jira_not_found");
+    let out = env.ok(&["-p", &p, "external", "link", &other, "jira:4"]);
+    assert_eq!(out["key"], "ABC-4");
+    assert_eq!(env.ok(&["-p", &p, "show", &other])["title"], "Existing");
+
+    // Comment.
+    let out = env.ok(&["-p", &p, "external", "comment", &other, "Hello Jira"]);
+    assert!(
+        out["comment_url"]
+            .as_str()
+            .unwrap()
+            .contains("/browse/ABC-4?focusedCommentId=")
+    );
+    assert_eq!(
+        mock.comments(),
+        [("ABC-4".to_owned(), "Hello Jira".to_owned())]
+    );
+
+    // The next sync sees nothing new.
+    let out = env.ok(&["-p", &p, "external", "sync", "--full"]);
+    assert_eq!(out["externals"][0]["created"], 0);
+    assert_eq!(out["externals"][0]["updated"], 0);
 }
