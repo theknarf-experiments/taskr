@@ -20,3 +20,8 @@ CARGO_NET_GIT_FETCH_WITH_CLI = "true"
 [tasks.hooks]
 description = "Use the repo's .hooks folder for git hooks"
 run = "git config core.hooksPath .hooks"
+
+[tasks.install-taskr]
+description = "Install the taskr binary into ~/.cargo/bin (extra args go to cargo install)"
+# --locked builds against Cargo.lock, as the workspace's own builds do.
+run = "cargo install --path crates/taskr-cli --locked"
