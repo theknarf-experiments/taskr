@@ -1,5 +1,7 @@
 # Build output. Cargo.lock is committed: the workspace ships a binary.
 /target
+# nix build output.
+/result
 
 # Local mise overrides.
 mise.local.toml
