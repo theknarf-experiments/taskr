@@ -8,6 +8,7 @@ edition = "2024"
 # Keep in step with rust-toolchain.toml.
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/theknarf-experiments/taskr"
 publish = false
 
 [workspace.dependencies]
@@ -125,3 +126,8 @@ sedimentree_core = { git = "https://github.com/TheKnarf/subduction", rev = "4558
 # within the default thread stack.
 [profile.dev.package."*"]
 opt-level = 3
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

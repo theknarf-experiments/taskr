@@ -3,6 +3,7 @@
 idiomatic_version_file_enable_tools = ["rust"]
 
 [tools]
+"aqua:axodotdev/cargo-dist" = "0.34.0"
 "cargo:cargo-nextest" = "0.9.154"
 # Build clingo (vendor/clingo-sys) for `taskr plan`, i.e. taskr-cli's `plan` feature (on by
 # default). `cargo build -p taskr-cli --no-default-features` needs neither.

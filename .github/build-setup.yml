@@ -1,0 +1,5 @@
+# Inserted by dist (dist-workspace.toml `github-build-setup`) before each release build.
+- name: Install the CMake and Ninja pinned in mise.toml
+  uses: jdx/mise-action@v2
+  with:
+    install_args: "cmake ninja"

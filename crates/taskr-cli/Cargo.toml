@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -55,3 +56,8 @@ assert_cmd.workspace = true
 # The local GitHub fake for the externals tests.
 taskr-external = { workspace = true, features = ["mock"] }
 predicates.workspace = true
+
+# Released with dist (dist-workspace.toml) despite `publish = false`: binaries on GitHub
+# Releases, not crates.io (the git dependencies and [patch.crates-io] can't go there).
+[package.metadata.dist]
+dist = true
