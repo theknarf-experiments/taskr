@@ -527,7 +527,7 @@ impl TaskDetail {
         if !self.meta.is_empty() {
             let _ = writeln!(out, "  {}", paint("meta", Style::Dim));
             for (k, v) in &self.meta {
-                let _ = writeln!(out, "    {k} = {v}");
+                let _ = writeln!(out, "    {k} = {}", clip(v));
             }
         }
         if !self.description.trim().is_empty() {
@@ -545,11 +545,54 @@ impl TaskDetail {
                     dates::human(h.at),
                     h.by,
                     h.field,
-                    h.from.as_deref().unwrap_or("-"),
-                    h.to.as_deref().unwrap_or("-"),
+                    h.from.as_deref().map_or("-".into(), clip),
+                    h.to.as_deref().map_or("-".into(), clip),
                 );
             }
         }
         out.trim_end().to_owned()
+    }
+}
+
+/// The longest value shown whole in human output.
+const CLIP_CHARS: usize = 100;
+
+/// A value for one line of human output: as is if it is one short line; else its first line cut
+/// at [`CLIP_CHARS`], with how much was left out (`--json` has it whole).
+pub fn clip(value: &str) -> String {
+    let lines = value.lines().count();
+    let chars = value.chars().count();
+    if lines <= 1 && chars <= CLIP_CHARS {
+        return value.to_owned();
+    }
+    let first = value.lines().next().unwrap_or("");
+    let shown: String = first.chars().take(CLIP_CHARS).collect();
+    let more = if lines > 1 {
+        format!("{lines} lines, {chars} chars")
+    } else {
+        format!("{chars} chars")
+    };
+    format!("{}… ({more}; --json shows it all)", shown.trim_end())
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::clip;
+
+    #[test]
+    fn clips_long_and_multi_line_values() {
+        assert_eq!(clip("short"), "short");
+        assert_eq!(clip(""), "");
+        let long = "x".repeat(150);
+        assert_eq!(
+            clip(&long),
+            format!("{}… (150 chars; --json shows it all)", "x".repeat(100))
+        );
+        assert_eq!(
+            clip("Design notes\nmore\nand more"),
+            "Design notes… (3 lines, 26 chars; --json shows it all)"
+        );
+        // Characters, not bytes.
+        assert_eq!(clip(&"é".repeat(100)), "é".repeat(100));
     }
 }

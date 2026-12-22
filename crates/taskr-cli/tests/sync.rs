@@ -249,6 +249,15 @@ fn serve_relays_other_invocations() {
     let started = env.ok(&["--as", "bob", "-p", &project, "start", &id]);
     let last = |t: &Value| t["history"].as_array().unwrap().last().unwrap()["by"].clone();
     assert_eq!(last(&started), "bob");
+    assert_eq!(started["assignee"], "bob");
+    let out = env
+        .cmd()
+        .args(["--json", "-p", &project, "start", &id])
+        .env("TASKR_AS", "pool")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(parse_one(&out.stdout)["assignee"], "pool");
     let out = env
         .cmd()
         .args(["--json", "-p", &project, "done", &id])

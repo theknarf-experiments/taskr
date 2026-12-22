@@ -201,19 +201,22 @@ pub fn edit(ctx: &Ctx, args: EditArgs) -> Result<Report> {
 }
 
 /// Moves the task to `status`, adding `links` in the same change.
+/// Moves task `url` to `status`; with `assign`, also assigns it to the actor (`taskr start`).
 fn move_to(
     ctx: &Ctx,
     pc: &ProjectCtx,
     url: DocUrl,
     status: &str,
     links: Vec<Link>,
+    assign: bool,
 ) -> Result<Report> {
     let (by, now) = (ctx.actor.as_str(), Timestamp::now());
-    let from = ctx
+    let (from, assigned) = ctx
         .repo
         .edit::<Task, _>(url, |t| {
             let from = t.status.clone();
             t.set_status(&pc.project, status, by, now)?;
+            let assigned = assign && t.set_assignee(Some(by), by, now)?;
             // Finished work holds no claim (design §8): whoever finishes it, the lease ends.
             if matches!(
                 pc.category(status),
@@ -224,21 +227,24 @@ fn move_to(
             for link in links {
                 t.add_link(link)?;
             }
-            Ok(from)
+            Ok((from, assigned))
         })
         .map_err(|e| pc.status_error(e.into()))?;
-    let line = format!(
+    let mut line = format!(
         "{}: {from} -> {}",
         paint(&pc.short_id(url), Style::Id),
         paint(status, Style::Category(pc.category(status)))
     );
+    if assigned {
+        line.push_str(&format!(", assigned to {by}"));
+    }
     report(ctx, pc, url, line)
 }
 
 pub fn status(ctx: &Ctx, id: &str, status: &str) -> Result<Report> {
     let pc = ctx.project()?;
     let url = ctx.resolve(&pc, id)?;
-    move_to(ctx, &pc, url, status, Vec::new())
+    move_to(ctx, &pc, url, status, Vec::new(), false)
 }
 
 fn move_to_category(
@@ -246,19 +252,22 @@ fn move_to_category(
     id: &str,
     category: StatusCategory,
     links: Vec<Link>,
+    assign: bool,
 ) -> Result<Report> {
     let pc = ctx.project()?;
     let url = ctx.resolve(&pc, id)?;
     let status = pc.first_in(category)?.id.clone();
-    move_to(ctx, &pc, url, &status, links)
+    move_to(ctx, &pc, url, &status, links, assign)
 }
 
+/// Moves the task to the first active status and assigns it to the actor (`--as`, `TASKR_AS`,
+/// the config's `name`): whoever starts it is doing it.
 pub fn start(ctx: &Ctx, id: &str) -> Result<Report> {
-    move_to_category(ctx, id, StatusCategory::Active, Vec::new())
+    move_to_category(ctx, id, StatusCategory::Active, Vec::new(), true)
 }
 
 pub fn cancel(ctx: &Ctx, id: &str) -> Result<Report> {
-    move_to_category(ctx, id, StatusCategory::Cancelled, Vec::new())
+    move_to_category(ctx, id, StatusCategory::Cancelled, Vec::new(), false)
 }
 
 pub fn done(ctx: &Ctx, args: DoneArgs) -> Result<Report> {
@@ -272,7 +281,7 @@ pub fn done(ctx: &Ctx, args: DoneArgs) -> Result<Report> {
             })
         })
         .collect();
-    move_to_category(ctx, &args.id, StatusCategory::Done, links)
+    move_to_category(ctx, &args.id, StatusCategory::Done, links, false)
 }
 
 pub fn dep(ctx: &Ctx, command: DepCommand) -> Result<Report> {

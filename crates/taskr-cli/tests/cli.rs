@@ -97,6 +97,36 @@ fn ids(list: &Value) -> Vec<String> {
 }
 
 #[test]
+fn show_clips_long_meta_values_but_json_keeps_them() {
+    let env = Env::new();
+    let p = env.project("Clip", "CL");
+    let notes = format!("Design notes\n{}", "lorem ipsum ".repeat(2000));
+    let id = env.ok(&p, &["add", "Notes"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let t = env.ok(&p, &["edit", &id, "--meta", &format!("design={notes}")]);
+    assert_eq!(t["meta"]["design"], notes.as_str());
+    let out = env
+        .cmd()
+        .args(["-p", &p, "show", &id])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let out = String::from_utf8(out).unwrap();
+    let line = out.lines().find(|l| l.contains("design =")).unwrap();
+    let chars = notes.chars().count();
+    assert_eq!(
+        line.trim(),
+        format!("design = Design notes… (2 lines, {chars} chars; --json shows it all)")
+    );
+    assert!(!out.contains("lorem"), "{out}");
+    assert_eq!(env.ok(&p, &["show", &id])["meta"]["design"], notes.as_str());
+}
+
+#[test]
 fn task_lifecycle() {
     let env = Env::new();
     let p = env.project("taskr", "TSK");
@@ -225,6 +255,8 @@ fn task_lifecycle() {
     // Status sugar; --as is recorded.
     let s = env.ok(&p, &["--as", "bot", "start", &a_id]);
     assert_eq!(s["status"], "doing");
+    // Whoever starts it is doing it: the actor, not the login user.
+    assert_eq!(s["assignee"], "bot");
     assert_eq!(
         s["history"].as_array().unwrap().last().unwrap()["by"],
         "bot"

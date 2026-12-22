@@ -84,7 +84,7 @@ pub enum Command {
         /// Status id (see `taskr workflow list`).
         status: String,
     },
-    /// Move a task to the workflow's first `active` status.
+    /// Move a task to the workflow's first `active` status and assign it to you (`--as`).
     Start {
         /// Task id.
         id: String,
