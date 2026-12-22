@@ -118,13 +118,18 @@ impl Env {
 
     /// Starts `taskr serve --json args…` and waits for its ready line.
     fn serve(&self, args: &[&str]) -> Serve {
+        self.serve_with_stderr(args, Stdio::inherit())
+    }
+
+    /// [`Env::serve`] with its stderr (warnings and logs) going to `stderr`.
+    fn serve_with_stderr(&self, args: &[&str], stderr: Stdio) -> Serve {
         let mut cmd = StdCommand::new(taskr_bin());
         self.envs(&mut cmd);
         cmd.args(["--json", "serve"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit());
+            .stderr(stderr);
         let mut child = cmd.spawn().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = channel();
@@ -278,6 +283,36 @@ fn serve_relays_other_invocations() {
     assert_eq!(env.titles(&project), ["Written through serve"]);
     let me = env.ok(&["whoami"]);
     assert_eq!(me["serve"], false);
+}
+
+/// Checking whether a server runs (`taskr board` does, before joining) connects and hangs up
+/// without a hello: the server says nothing about it. (On macOS that used to log `serving a
+/// connection failed: Invalid argument`.)
+#[test]
+fn probes_of_the_socket_are_not_warnings() {
+    let env = Env::new("alice");
+    let project = env.project("Probe", "PRB");
+    let log = env.dir.path().join("serve.log");
+    let mut serve = env.serve_with_stderr(
+        &["--no-iroh", "--no-veilid"],
+        Stdio::from(std::fs::File::create(&log).unwrap()),
+    );
+    let socket = PathBuf::from(serve.field("socket"));
+    for _ in 0..3 {
+        drop(std::os::unix::net::UnixStream::connect(&socket).unwrap());
+    }
+    // Hung up halfway through the hello's length: also just a client going away.
+    {
+        use std::io::Write;
+        let mut s = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+        s.write_all(&[0, 0]).unwrap();
+    }
+    // Still serving.
+    env.add(&project, "After the probes");
+    assert_eq!(env.titles(&project), ["After the probes"]);
+    assert!(serve.stop().success());
+    let stderr = std::fs::read_to_string(&log).unwrap();
+    assert!(!stderr.contains("WARN"), "serve warned:\n{stderr}");
 }
 
 #[test]

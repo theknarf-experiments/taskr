@@ -563,10 +563,35 @@ impl Conn {
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
-fn handle(info: &Arc<ServerInfo>, mut conn: Conn, commands: bool) -> std::io::Result<()> {
+/// Reads a connection's hello frame (within [`HELLO_TIMEOUT`]).
+fn read_hello(conn: &mut Conn) -> std::io::Result<Hello> {
     conn.set_timeouts(Some(HELLO_TIMEOUT))?;
-    let hello: Hello = relay::read_frame(conn.io())?;
+    let hello = relay::read_frame(conn.io())?;
     conn.set_timeouts(None)?;
+    Ok(hello)
+}
+
+/// Whether `e`, before the hello, only means the client hung up: a probe for whether a server is
+/// running (`relay::connect` from `taskr board`, a second `taskr serve`) connects and closes at
+/// once. Reading then hits EOF, and on macOS even setting the read timeout fails with EINVAL,
+/// as BSD sockets refuse `setsockopt` once the peer has closed.
+fn closed_before_hello(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::UnexpectedEof | K::InvalidInput | K::NotConnected | K::ConnectionReset | K::BrokenPipe
+    )
+}
+
+fn handle(info: &Arc<ServerInfo>, mut conn: Conn, commands: bool) -> std::io::Result<()> {
+    let hello = match read_hello(&mut conn) {
+        Ok(hello) => hello,
+        Err(e) if closed_before_hello(&e) => {
+            tracing::debug!(error = %e, "a connection closed before its hello (a probe)");
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     match hello {
         Hello::Command(request) => {
             let outcome = if commands {
